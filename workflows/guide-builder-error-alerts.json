@@ -1,0 +1,322 @@
+{
+  "name": "Guide Builder — Error Alerts",
+  "nodes": [
+    {
+      "id": "ea-1",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "ea-2",
+      "name": "Get pilot settings",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "alwaysOutputData": true,
+      "position": [
+        224,
+        0
+      ],
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "YOUR_TABLE_GUIDE_PILOT_SETTINGS",
+          "mode": "id"
+        },
+        "filters": {
+          "conditions": []
+        },
+        "returnAll": true
+      }
+    },
+    {
+      "id": "ea-3",
+      "name": "Format alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        448,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// One Slack alert per failed guide-builder run: the step that failed, the error and a link to the run\nconst e = $('Error Trigger').first().json;\nconst settings = Object.fromEntries($input.all().filter(r => r.json && r.json.key).map(r => [r.json.key, r.json.value]));\nconst url = settings.slack_webhook_url;\nif (typeof url !== 'string' || !url.startsWith('https://hooks.slack.com/')) throw new Error('Slack address missing from the guide_pilot_settings data table');\nconst ex = e.execution || {};\nconst msg = String(ex.error?.message || 'Unknown error').replace(/\\s+/g, ' ').slice(0, 400);\nconst text = ':warning: *Guide builder run failed* at step *' + (ex.lastNodeExecuted || 'unknown') + '*\\n' + msg + (ex.url ? '\\nOpen the run to see how far it got: ' + ex.url : '');\nreturn [{ json: { slack_webhook_url: url, payload: { text, unfurl_links: false, unfurl_media: false } } }];"
+      }
+    },
+    {
+      "id": "ea-4",
+      "name": "Post alert to Slack",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        672,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.slack_webhook_url }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.payload) }}",
+        "options": {
+          "timeout": 15000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "ea-5",
+      "name": "About",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -224
+      ],
+      "parameters": {
+        "content": "## Guide Builder — Error Alerts\nError workflow of \"Guide Builder — /createguide → Help Centre Draft\". When a run fails, posts the failed step, the error and the run link to #user-guide (Slack address from the guide_pilot_settings data table).\nAfter the alert, a run that was started from a Feature Radar Create link sets that feature back to \"ready\" (data table feature_radar_features), so the same link can start it again.",
+        "width": 1100,
+        "height": 160
+      }
+    },
+    {
+      "id": "52cb52c8-dc1a-4148-8b5c-ef050673620d",
+      "name": "Get started features",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "position": [
+        912,
+        0
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "YOUR_TABLE_FEATURE_RADAR_FEATURES",
+          "mode": "id"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "status",
+              "condition": "eq",
+              "keyValue": "creating"
+            }
+          ]
+        },
+        "returnAll": true,
+        "orderBy": false
+      }
+    },
+    {
+      "id": "88939458-c0be-4291-be90-89db59ccc2c1",
+      "name": "Find failed feature",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "onError": "continueRegularOutput",
+      "position": [
+        1152,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// When a Guide Builder run started from a Feature Radar link fails, set that feature back to \"ready\"\n// so its Create link works again. The link marks the feature started a moment before the run starts.\nconst e = $('Error Trigger').first().json;\nif (!e.workflow || e.workflow.id !== 'YOUR_WORKFLOW_ID_GUIDE_BUILDER') return [];\nconst runStart = Number(e.execution?.executionContext?.establishedAt || 0);\nif (!runStart) return [];\nconst rows = $input.all().map(r => r.json).filter(r => r && r.feature_id && r.status === 'creating');\nconst hit = rows.map(r => ({ r, gap: Math.abs(runStart - Date.parse(r.guide_started_at || '')) }))\n  .filter(o => o.gap < 60e3).sort((a, b) => a.gap - b.gap)[0];\nreturn hit ? [{ json: { feature_id: hit.r.feature_id, name: hit.r.name } }] : [];"
+      }
+    },
+    {
+      "id": "0b8c669c-5c4c-455b-88f2-d5ff94496a50",
+      "name": "Set feature ready again",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "onError": "continueRegularOutput",
+      "position": [
+        1392,
+        0
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "value": "YOUR_TABLE_FEATURE_RADAR_FEATURES",
+          "mode": "id"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "feature_id",
+              "condition": "eq",
+              "keyValue": "={{ $json.feature_id }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "status": "ready",
+            "guide_started_at": ""
+          },
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "err-gb-lock",
+      "name": "Guide Builder run failed?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        -220
+      ],
+      "parameters": {
+        "jsCode": "// Only a failed Guide Builder run frees the Guide Builder run lock; other workflows that use this alert are left alone.\nconst e = $('Error Trigger').first().json;\nreturn e.workflow && e.workflow.id === 'YOUR_WORKFLOW_ID_GUIDE_BUILDER' ? [{ json: { failed_execution: e.execution && e.execution.id } }] : [];\n"
+      }
+    },
+    {
+      "id": "err-gb-unlock",
+      "name": "Free Guide Builder run lock",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "onError": "continueRegularOutput",
+      "position": [
+        480,
+        -220
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "upsert",
+        "dataTableId": {
+          "__rl": true,
+          "value": "YOUR_TABLE_GUIDE_PILOT_SETTINGS",
+          "mode": "id"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "key",
+              "condition": "eq",
+              "keyValue": "run_lock"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "key": "run_lock",
+            "value": ""
+          },
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Guide Builder run failed?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Get pilot settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get pilot settings": {
+      "main": [
+        [
+          {
+            "node": "Format alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format alert": {
+      "main": [
+        [
+          {
+            "node": "Post alert to Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post alert to Slack": {
+      "main": [
+        [
+          {
+            "node": "Get started features",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get started features": {
+      "main": [
+        [
+          {
+            "node": "Find failed feature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find failed feature": {
+      "main": [
+        [
+          {
+            "node": "Set feature ready again",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Guide Builder run failed?": {
+      "main": [
+        [
+          {
+            "node": "Free Guide Builder run lock",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

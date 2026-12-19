@@ -1,0 +1,565 @@
+{
+  "name": "Feature Radar — Slack links (Create / Skip)",
+  "nodes": [
+    {
+      "id": "735a5812-2b3d-4af8-b60e-8cb616ce438f",
+      "name": "How it works",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -80,
+        -120
+      ],
+      "parameters": {
+        "content": "## Feature Radar — Slack links\nOpened from the morning summary in #user-guide.\n- **Create**: checks the link's secret token, marks the feature as started and sends its PR links to the Guide Builder (same input as /createguide).\n- **Skip**: marks the feature as skipped.\nOpening the same Create link twice within 3 hours does not start a second guide.",
+        "width": 760,
+        "height": 220
+      }
+    },
+    {
+      "id": "bc7f5932-7249-4884-a53f-7c1d83cefca6",
+      "name": "Feature Radar link",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "feature-radar-action",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "43ea17bf-e2d9-4aae-8069-3ba6766fb54d",
+      "name": "Get feature",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "alwaysOutputData": true,
+      "position": [
+        220,
+        300
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "YOUR_TABLE_FEATURE_RADAR_FEATURES",
+          "mode": "id"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "feature_id",
+              "condition": "eq",
+              "keyValue": "={{ $json.query.f }}"
+            }
+          ]
+        },
+        "returnAll": true,
+        "orderBy": false
+      }
+    },
+    {
+      "id": "9e22b47a-b7e4-49fe-8dc3-1aa9593c087e",
+      "name": "Check link",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Checks a Create / Skip link from the morning message. Each feature has its own secret token in the link.\nconst q = $('Feature Radar link').first().json.query || {};\nconst f = $input.all().map(r => r.json).find(r => r && r.feature_id && r.feature_id === q.f);\nconst page = (title, message) => [{ json: { do: 'none', title, message } }];\nif (!f || !q.t || String(f.action_token || '') !== String(q.t)) return page('Link not valid', 'This link is not valid any more. Use the latest morning message in #user-guide.');\nif (q.a === 'skip') return [{ json: { do: 'skip', feature_id: f.feature_id, title: 'Skipped', message: '\"' + f.name + '\" was skipped. No guide will be created for it.' } }];\nif (q.a !== 'create') return page('Unknown action', 'This link is incomplete.');\nconst started = Date.parse(f.guide_started_at || '');\nif (f.status === 'creating' && started && Date.now() - started < 3 * 3600e3) return page('Already started', 'A guide for \"' + f.name + '\" was already started at ' + new Date(started).toISOString().slice(11, 16) + ' UTC. The draft link will appear in #user-guide.');\nlet urls = [];\ntry { urls = JSON.parse(f.pr_urls || '[]'); } catch (_) { urls = []; }\nurls = urls.filter(u => /^https:\\/\\/bitbucket\\.org\\/YOUR_BITBUCKET_WORKSPACE\\/[^\\/]+\\/pull-requests\\/\\d+/.test(u)).slice(-30);\nif (!urls.length) return page('Nothing to build', 'No pull requests are recorded for \"' + f.name + '\".');\nconst note = 'Feature: ' + f.name + (f.decision === 'update_guide' && f.article ? '. This changes the existing help-centre guide \"' + f.article + '\"; describe the feature including these changes.' : '');\nreturn [{ json: { do: 'create', feature_id: f.feature_id, name: f.name, started_at: new Date().toISOString(), body: { team_id: 'YOUR_SLACK_TEAM_ID', text: urls.join(' ') + ' ' + note, user_name: 'Feature Radar', user_id: '', channel_id: '', response_url: '' } } }];\n"
+      }
+    },
+    {
+      "id": "91341c0e-b067-450c-8537-39a91a6c8f98",
+      "name": "Create?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "3f336c41-c437-494c-8637-f87ca2c6a854",
+              "leftValue": "={{ $json.do === 'create' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "22766f45-47a8-45b1-b1fb-bbe11ed8768f",
+      "name": "Mark started",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        200
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "value": "YOUR_TABLE_FEATURE_RADAR_FEATURES",
+          "mode": "id"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "feature_id",
+              "condition": "eq",
+              "keyValue": "={{ $json.feature_id }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "status": "creating",
+            "guide_started_at": "={{ $json.started_at }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "c1e794bd-4e44-4d96-90c5-3ae7091ab91c",
+      "name": "Start Guide Builder",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "onError": "continueRegularOutput",
+      "position": [
+        1100,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://YOUR_N8N_HOST/webhook/slack-createguide",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($('Check link').first().json.body) }}",
+        "options": {
+          "timeout": 60000
+        }
+      }
+    },
+    {
+      "id": "6ef4ac70-3783-4549-94ce-670965937c4b",
+      "name": "Started page",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        200
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Confirms the Guide Builder accepted the request (it answers immediately and keeps working in the background).\nconst a = $('Check link').first().json;\nconst reply = String($input.first().json.text || '');\n// Not accepted (a guide is already being built, or no answer): the feature is set back to ready (next nodes), so its Create link works again\nif (!/^(Building a guide|Updating the published guide)/.test(reply)) { const err = $input.first().json.error; return [{ json: { accepted: false, feature_id: a.feature_id, title: 'Could not start', message: 'The Guide Builder did not accept the request: ' + (reply || (err ? String(err.message || err).slice(0, 200) : 'no answer')) + ' The Create link in Slack works again, so you can press it later.' } }]; }\nreturn [{ json: { accepted: true, title: 'Guide started', message: (/^Updating/.test(reply) ? 'Updating the published guide for \"' : 'Building the guide for \"') + a.name + '\". This takes a while; the draft link will be posted in #user-guide when it is ready. You can close this page.' } }];\n"
+      }
+    },
+    {
+      "id": "9be51066-55a8-4232-a30d-d6aaf139ffb4",
+      "name": "Skip?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        880,
+        420
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "4872b484-58b2-44a1-a61d-32bcadc026d3",
+              "leftValue": "={{ $json.do === 'skip' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "cf978632-9f16-4533-99b2-c539974e7c44",
+      "name": "Mark skipped",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1100,
+        380
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "value": "YOUR_TABLE_FEATURE_RADAR_FEATURES",
+          "mode": "id"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "feature_id",
+              "condition": "eq",
+              "keyValue": "={{ $json.feature_id }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "status": "skipped"
+          },
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "15ab2724-b824-48c6-9275-3695ad3cada1",
+      "name": "Skipped page",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        380
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Confirmation text for the skip link.\nreturn [{ json: { title: $('Check link').first().json.title, message: $('Check link').first().json.message } }];"
+      }
+    },
+    {
+      "id": "60660b4f-5565-447d-85cb-7238e15cbf46",
+      "name": "Show result page",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        2180,
+        200
+      ],
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ '<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Feature Radar</title></head><body style=\"font-family:system-ui,sans-serif;max-width:560px;margin:60px auto;padding:0 16px;line-height:1.5\"><h2>' + $json.title.replace(/</g,'&lt;') + '</h2><p>' + $json.message.replace(/</g,'&lt;') + '</p></body></html>' }}",
+        "options": {
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "text/html; charset=utf-8"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "radar-accepted-if",
+      "name": "Guide Builder accepted?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1520,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "radaracc1",
+              "leftValue": "={{ $json.accepted }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "radar-undo-started",
+      "name": "Set feature ready again",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "position": [
+        1740,
+        340
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "value": "YOUR_TABLE_FEATURE_RADAR_FEATURES",
+          "mode": "id"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "feature_id",
+              "condition": "eq",
+              "keyValue": "={{ $json.feature_id }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "status": "ready",
+            "guide_started_at": ""
+          },
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "radar-not-started-page",
+      "name": "Not started page",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1960,
+        340
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// The page text from \"Started page\" (the data table update above replaced the item)\nconst p = $('Started page').first().json;\nreturn [{ json: { title: p.title, message: p.message } }];\n"
+      }
+    }
+  ],
+  "connections": {
+    "Feature Radar link": {
+      "main": [
+        [
+          {
+            "node": "Get feature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get feature": {
+      "main": [
+        [
+          {
+            "node": "Check link",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check link": {
+      "main": [
+        [
+          {
+            "node": "Create?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create?": {
+      "main": [
+        [
+          {
+            "node": "Mark started",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Skip?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark started": {
+      "main": [
+        [
+          {
+            "node": "Start Guide Builder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Start Guide Builder": {
+      "main": [
+        [
+          {
+            "node": "Started page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Started page": {
+      "main": [
+        [
+          {
+            "node": "Guide Builder accepted?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Skip?": {
+      "main": [
+        [
+          {
+            "node": "Mark skipped",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Show result page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark skipped": {
+      "main": [
+        [
+          {
+            "node": "Skipped page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Skipped page": {
+      "main": [
+        [
+          {
+            "node": "Show result page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Guide Builder accepted?": {
+      "main": [
+        [
+          {
+            "node": "Show result page",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Set feature ready again",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set feature ready again": {
+      "main": [
+        [
+          {
+            "node": "Not started page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Not started page": {
+      "main": [
+        [
+          {
+            "node": "Show result page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "errorWorkflow": "YOUR_WORKFLOW_ID_ERROR_ALERTS",
+    "executionOrder": "v1"
+  }
+}

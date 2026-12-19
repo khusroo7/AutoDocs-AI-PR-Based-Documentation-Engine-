@@ -1,0 +1,699 @@
+{
+  "name": "Guide Draft Helper — add pictures to help-centre drafts",
+  "nodes": [
+    {
+      "id": "note",
+      "name": "How it works",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -60,
+        -220
+      ],
+      "parameters": {
+        "width": 900,
+        "height": 180,
+        "content": "## Guide draft helper\nLets Claude Code add pictures to help-centre DRAFTS (workspace 39) when the editor cannot. POST with header x-helper-token (row draft_helper_token in guide_pilot_settings).\n- **list** {query}: drafts whose title matches\n- **get** {article_id}: the draft's blocks, numbered\n- **add_image** {article_id, block_index, expected_text, image_b64, alt, caption}: uploads the PNG and puts it after that block. Published articles are refused."
+      }
+    },
+    {
+      "id": "webhook",
+      "name": "Draft helper",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "guide-draft-helper",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "settings",
+      "name": "Get settings",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "alwaysOutputData": true,
+      "position": [
+        200,
+        200
+      ],
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "YOUR_TABLE_GUIDE_PILOT_SETTINGS",
+          "mode": "id"
+        },
+        "filters": {
+          "conditions": []
+        },
+        "returnAll": true
+      }
+    },
+    {
+      "id": "check-request",
+      "name": "Check request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        400,
+        200
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Only requests carrying the helper key (kept in guide_pilot_settings, row draft_helper_token) are served\nconst req = $('Draft helper').first().json;\nconst tok = String(($('Get settings').all().map(i => i.json).find(r => r && r.key === 'draft_helper_token') || {}).value || '');\nconst got = String((req.headers || {})['x-helper-token'] || '');\nconst bad = (status, error) => [{ json: { ok: false, status, error } }];\nif (tok.length < 32 || got !== tok) return bad(401, 'not allowed');\nconst b = req.body || {};\nconst action = String(b.action || '');\nif (!['list', 'get', 'add_image'].includes(action)) return bad(400, 'action must be list, get or add_image');\nconst id = Number(b.article_id);\nif (action !== 'list' && !(Number.isSafeInteger(id) && id > 0)) return bad(400, 'article_id is required');\nconst out = { ok: true, action, article_id: action === 'list' ? null : id, query: String(b.query || '').toLowerCase().slice(0, 100) };\nif (action !== 'add_image') return [{ json: out }];\nconst img = String(b.image_b64 || '').replace(/^data:image\\/png;base64,/, '');\nif (!img.startsWith('iVBORw0KGgo') || !/^[A-Za-z0-9+\\/=]+$/.test(img) || img.length > 7000000) return bad(400, 'image_b64 must be a PNG under 5 MB');\nconst bi = Number(b.block_index);\nif (!Number.isSafeInteger(bi) || bi < 0) return bad(400, 'block_index is required');\nconst name = (String(b.filename || 'guide-image').toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'guide-image') + '-' + Date.now() + '.png';\nreturn [{ json: { ...out, block_index: bi, expected_text: String(b.expected_text || '').slice(0, 200), alt: String(b.alt || '').slice(0, 300),\n  caption: String(b.caption || '').slice(0, 300), filename: name }, binary: { data: { data: img, mimeType: 'image/png', fileName: name } } }];\n"
+      }
+    },
+    {
+      "id": "allowed",
+      "name": "Allowed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        600,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "Allowed?",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "list",
+      "name": "List?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        800,
+        100
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "List?",
+              "leftValue": "={{ $json.action === 'list' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "list-drafts",
+      "name": "List drafts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        1000,
+        0
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://YOUR_HELP_CENTRE_HOST/api/articles?draft=true&workspace=39&limit=1000&depth=0",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 45000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "YOUR_CREDENTIAL_ID",
+          "name": "Hyperzod Guide Editor Pilot"
+        }
+      }
+    },
+    {
+      "id": "list-matches",
+      "name": "List matches",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const r = $input.first().json || {}; let b = r.body ?? r.data; if (typeof b === 'string') { try { b = JSON.parse(b); } catch (e) { b = null; } }\nconst q = $('Check request').first().json.query;\nconst docs = Array.isArray(b?.docs) ? b.docs : [];\nconst matches = docs.filter(d => !q || String(d.title || '').toLowerCase().includes(q)).slice(0, 50)\n  .map(d => ({ id: d.id, title: d.title, slug: d.slug, status: d._status, updatedAt: d.updatedAt }));\nreturn [{ json: { ok: r.statusCode >= 200 && r.statusCode < 300, status: r.statusCode, total: docs.length, matches } }];\n"
+      }
+    },
+    {
+      "id": "get",
+      "name": "Get?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1000,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "Get?",
+              "leftValue": "={{ $json.action === 'get' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "get-draft",
+      "name": "Get draft",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        1200,
+        120
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://YOUR_HELP_CENTRE_HOST/api/articles/' + $('Check request').first().json.article_id + '?draft=true&workspace=39&depth=0' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 45000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "YOUR_CREDENTIAL_ID",
+          "name": "Hyperzod Guide Editor Pilot"
+        }
+      }
+    },
+    {
+      "id": "outline",
+      "name": "Outline",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1400,
+        120
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const r = $input.first().json || {}; let b = r.body ?? r.data; if (typeof b === 'string') { try { b = JSON.parse(b); } catch (e) { b = null; } }\nfunction txt(n) { if (!n || typeof n !== 'object') return ''; if (n.type === 'text') return String(n.text || ''); if (n.type === 'linebreak') return ' '; return Array.isArray(n.children) ? n.children.map(txt).join('') : ''; }\nconst d = b?.doc || b;\nif (!d || !d.content || !d.content.root || !Array.isArray(d.content.root.children)) return [{ json: { ok: false, status: r.statusCode, error: 'draft not readable' } }];\nconst blocks = d.content.root.children.map((c, i) => ({ i, type: c.type + (c.tag ? ':' + c.tag : ''),\n  text: c.type === 'guide-image' ? '[picture] ' + String((c.data || {}).caption || (c.data || {}).alt || '') : txt(c).replace(/\\s+/g, ' ').trim().slice(0, 200) }));\nreturn [{ json: { ok: true, id: d.id, title: d.title, status: d._status, updatedAt: d.updatedAt, blocks, content: d.content } }];\n"
+      }
+    },
+    {
+      "id": "upload-image",
+      "name": "Upload image",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        1200,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://YOUR_HELP_CENTRE_HOST/api/media?workspace=39",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "file",
+              "inputDataFieldName": "data"
+            },
+            {
+              "name": "_payload",
+              "value": "={{ JSON.stringify({ workspace: 39, alt: $('Check request').first().json.alt || $('Check request').first().json.caption || 'Guide picture' }) }}"
+            }
+          ]
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "YOUR_CREDENTIAL_ID",
+          "name": "Hyperzod Guide Editor Pilot"
+        }
+      }
+    },
+    {
+      "id": "get-draft-to-edit",
+      "name": "Get draft to edit",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        1400,
+        300
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://YOUR_HELP_CENTRE_HOST/api/articles/' + $('Check request').first().json.article_id + '?draft=true&workspace=39&depth=0' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 45000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "YOUR_CREDENTIAL_ID",
+          "name": "Hyperzod Guide Editor Pilot"
+        }
+      }
+    },
+    {
+      "id": "insert-image",
+      "name": "Insert image",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1600,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "function txt(n) { if (!n || typeof n !== 'object') return ''; if (n.type === 'text') return String(n.text || ''); if (n.type === 'linebreak') return ' '; return Array.isArray(n.children) ? n.children.map(txt).join('') : ''; }\n// Puts the uploaded picture right after the chosen block of a DRAFT; everything else in the draft stays exactly as it is\nconst req = $('Check request').first().json;\nconst fail = error => [{ json: { ok: false, error } }];\nconst ur = $('Upload image').first().json || {}; let ub = ur.body ?? ur.data;\nif (typeof ub === 'string') { try { ub = JSON.parse(ub); } catch (e) { ub = null; } }\nconst m = ub && ub.doc; const mws = m && m.workspace && typeof m.workspace === 'object' ? m.workspace.id : m && m.workspace;\nlet path = m && typeof m.url === 'string' ? m.url.replace(/^https:\\/\\/help\\.hyperzod\\.com/, '') : '';\nif (!(ur.statusCode >= 200 && ur.statusCode < 300) || !m || !Number.isSafeInteger(m.id) || (mws !== 39 && mws !== '39') || !/^\\/api\\/media\\/file\\/[A-Za-z0-9._-]+(?:\\?workspace=39)?$/.test(path))\n  return fail('picture upload failed (' + ur.statusCode + '): ' + String(ur.body || '').slice(0, 200));\npath = path.split('?')[0] + '?workspace=39';\nconst r = $input.first().json || {}; let b = r.body ?? r.data; if (typeof b === 'string') { try { b = JSON.parse(b); } catch (e) { b = null; } }\nconst d = b && (b.doc || b);\nif (!d || !d.content || !d.content.root || !Array.isArray(d.content.root.children)) return fail('draft not readable (' + r.statusCode + ')');\nif (d.id !== req.article_id) return fail('wrong article returned');\nif (d._status !== 'draft') return fail('only drafts can be changed here; this article is ' + d._status);\nconst at = d.content.root.children[req.block_index];\nif (!at) return fail('block_index is past the end of the draft');\nif (req.expected_text && !txt(at).toLowerCase().includes(req.expected_text.toLowerCase())) return fail('the block at block_index does not contain expected_text (the draft may have changed): ' + txt(at).slice(0, 150));\nconst ratio = m.height / m.width, width = ratio >= 1.2 ? 60 : ratio >= 0.75 ? 80 : 100;\nconst node = { type: 'guide-image', version: 1, format: '', data: { mediaId: m.id, naturalWidth: m.width, naturalHeight: m.height, src: path,\n  alt: req.alt || req.caption, caption: req.caption, showCaption: !!req.caption, width, alignment: 'center' } };\nconst content = JSON.parse(JSON.stringify(d.content));\ncontent.root.children.splice(req.block_index + 1, 0, node);\nreturn [{ json: { ok: true, body: { content, _status: 'draft' }, media_id: m.id, inserted_at: req.block_index + 1 } }];\n"
+      }
+    },
+    {
+      "id": "ready-to-save",
+      "name": "Ready to save?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1800,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "Ready to",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "save-draft",
+      "name": "Save draft",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        2000,
+        260
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ 'https://YOUR_HELP_CENTRE_HOST/api/articles/' + $('Check request').first().json.article_id + '?draft=true&workspace=39' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "YOUR_CREDENTIAL_ID",
+          "name": "Hyperzod Guide Editor Pilot"
+        }
+      }
+    },
+    {
+      "id": "check-save",
+      "name": "Check save",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        260
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const r = $input.first().json || {}; let b = r.body ?? r.data; if (typeof b === 'string') { try { b = JSON.parse(b); } catch (e) { b = null; } }\nconst d = b && (b.doc || b); const ins = $('Insert image').first().json;\nconst ok = r.statusCode >= 200 && r.statusCode < 300 && !!d && d._status === 'draft' && JSON.stringify(d.content || {}).includes('\"mediaId\":' + ins.media_id);\nreturn [{ json: { ok, status: r.statusCode, media_id: ins.media_id, inserted_at: ins.inserted_at, error: ok ? null : String(r.body || '').slice(0, 400) } }];\n"
+      }
+    },
+    {
+      "id": "respond",
+      "name": "Respond",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        2400,
+        200
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Draft helper": {
+      "main": [
+        [
+          {
+            "node": "Get settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get settings": {
+      "main": [
+        [
+          {
+            "node": "Check request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check request": {
+      "main": [
+        [
+          {
+            "node": "Allowed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Allowed?": {
+      "main": [
+        [
+          {
+            "node": "List?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List?": {
+      "main": [
+        [
+          {
+            "node": "List drafts",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Get?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List drafts": {
+      "main": [
+        [
+          {
+            "node": "List matches",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List matches": {
+      "main": [
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get?": {
+      "main": [
+        [
+          {
+            "node": "Get draft",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Upload image",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get draft": {
+      "main": [
+        [
+          {
+            "node": "Outline",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Outline": {
+      "main": [
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload image": {
+      "main": [
+        [
+          {
+            "node": "Get draft to edit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get draft to edit": {
+      "main": [
+        [
+          {
+            "node": "Insert image",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert image": {
+      "main": [
+        [
+          {
+            "node": "Ready to save?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ready to save?": {
+      "main": [
+        [
+          {
+            "node": "Save draft",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save draft": {
+      "main": [
+        [
+          {
+            "node": "Check save",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check save": {
+      "main": [
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none",
+    "executionOrder": "v1"
+  }
+}

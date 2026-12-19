@@ -1,210 +1,169 @@
-# AutoDoc Pipeline
+# AutoDocs — PR-Based Documentation Engine (v2)
 
-An n8n-based automation that converts Bitbucket pull requests into user-facing documentation guides — powered by Claude AI, delivered to Google Docs, with Slack approvals at every step.
+An n8n system that turns merged Bitbucket pull requests into finished, customer-friendly help-centre guides, with screenshots, and leaves them as **unpublished drafts** for a person to review.
 
-The team member pastes one or more Bitbucket PR URLs into Slack (team communication platform). The system reads the actual code changes, uses Claude to understand what changed from a user perspective, generates a complete guide in plain English, and posts the Google Doc link back to Slack — in under 5 minutes, with zero writing required.
+It finds new features by itself every morning, asks in Slack whether a guide should be written, reads every line of code in the feature's PRs, tries the feature on a test store like a real customer would, writes the guide in plain language, fact-checks it against the code, takes the screenshots, and saves the draft in the help centre. Nothing is ever published automatically.
 
----
-
-## How It Works
-
-```
-/createguide <bitbucket-pr-url(s)>  ←  typed in Slack
-          │
-          ▼
-  Fetch PR data from Bitbucket
-  (metadata · changed files · commits · raw diff)
-          │
-          ▼
-  Claude analyses the PR
-  "What did this change do for the user?"
-          │
-          ▼
-  Gate 2 — Human reviews analysis in Slack
-  Clicks "Approve — Generate Guide"
-          │
-          ▼
-  Claude writes the full user guide
-  (Overview · How to Use It · What You Can Do · Things to Know)
-          │
-          ▼
-  Google Doc created in Documentation Drafts folder
-          │
-          ▼
-  Slack notification with direct doc link
-```
-
-**Multiple PRs supported** — paste 2 or 3 URLs together if a feature spans multiple repos. The system groups them and generates a single unified guide.
-
-**Context hints supported** — add free text alongside the URLs:
-```
-/createguide https://bitbucket.org/your-workspace/repo/pull-requests/123
-This is the new bulk discount feature for enterprise accounts
-```
+> Version 1 (a 19-node workflow that wrote a Google Doc with Claude) is kept in [`archive/v1/`](archive/v1/).
 
 ---
 
-## Prerequisites
+## How it works
 
-| Service | What You Need |
-|---|---|
-| **n8n** | Cloud or self-hosted instance |
-| **Bitbucket Cloud** | Workspace with repos; OAuth2 consumer for API access |
-| **Anthropic** | API key for Claude claude-sonnet-4-6 |
-| **Google Docs** | OAuth2 credential connected to a Google account |
-| **Google Sheets** | One sheet for PR staging buffer (used by the cron path) |
-| **Slack** | Incoming webhook URL; slash command `/createguide` configured |
+```
+6 am every day                                   or   /createguide <PR links> [note]  in Slack
+Feature Radar reads PRs merged to master                         │
+  → groups them into features (by branch name)                   │
+  → DeepSeek Flash decides: new guide / update / no guide        │
+  → one Slack summary with Create / Skip links                   │
+            │ Create                                             │
+            └──────────────────────────────┬─────────────────────┘
+                                           ▼
+                                   Guide Builder (111 nodes)
+  1. Fetch every PR in full: diff, changed files, commits (up to 40 PRs)
+  2. Analyse each PR with DeepSeek, in ~150 KB parts, then merge all findings
+  3. Explore: a feature checklist is tried on the test store by a GitHub runner
+  4. Write the guide in house style (large features are written in parts from an outline)
+  5. Fact-check every section against only its own code, plus one "what's missing" check
+  6. Screenshots: the runner walks through the feature in guide order and captures each step
+  7. Save an unpublished draft in the help centre, with short reviewer notes at the end
+  8. Post a summary in Slack: draft link, cost, time, anything that needs a human look
+                                           │
+                       any failure → Error Alerts → Slack + Create link works again
+```
+
+### What makes the guides good
+
+- **Customer language only.** No code, field names or technical words, not even in the reviewer notes.
+- **Every section says why it is useful**, with a short "Example:" line from a real store situation.
+- **Growth features** (marketing, loyalty, campaigns) get ideas to try and results to expect. **Operational features** get task-first steps.
+- **What connected apps can do is always covered.** For integrations and AI connectors, the guide lists what an outside app is allowed to do, even when there is no screen for it.
+- **Update mode** (`update: <article-slug>`) rewrites only the sections that changed. It keeps the published pictures and adds a "When to use it" line for each new option.
+- **Problems in the data never stop a run.** A PR that can't be read, or an AI answer that comes back broken, is retried or left out and named in the reviewer notes. The guide still arrives.
+
+---
+
+## What's in this repo
+
+| File | Workflow | What it does |
+|---|---|---|
+| [`workflows/guide-builder-createguide.json`](workflows/guide-builder-createguide.json) | **Guide Builder** — /createguide → Help Centre Draft | The main pipeline (steps 1–8 above). |
+| [`workflows/guide-builder-error-alerts.json`](workflows/guide-builder-error-alerts.json) | **Guide Builder — Error Alerts** | Error workflow: posts the failed step to Slack, frees the run lock and sets the Radar feature back to `ready`. |
+| [`workflows/feature-radar-daily.json`](workflows/feature-radar-daily.json) | **Feature Radar — Daily 6 am** | Finds shipped features and posts the morning summary. |
+| [`workflows/feature-radar-slack-links.json`](workflows/feature-radar-slack-links.json) | **Feature Radar — Slack links** | Handles the Create / Skip links. Each link carries its own secret token. A second click within 3 hours does not start a second guide. |
+| [`workflows/guide-draft-helper.json`](workflows/guide-draft-helper.json) | **Guide Draft Helper** (optional) | A small protected webhook that lists drafts, shows a draft's numbered blocks and adds a picture after a chosen block. It refuses published articles. |
+
+The **test-store runner** (explore + screenshots) lives in a separate private repository. It is a Python + Playwright job on GitHub Actions, started by the Guide Builder with a `repository_dispatch` event. Each run gets a one-time token and an n8n resume address, and it sends its results back to that address. See [Screenshot runner](#screenshot-runner) below.
 
 ---
 
 ## Setup
 
-### 1. Clone the repository
+### 1. Accounts and credentials
 
-```bash
-git clone https://github.com/khusroo7AutoDocs-AI-PR-Based-Documentation-Engine-.git
-cd AutoDocs-AI-PR-Based-Documentation-Engine-
-```
+Create these credentials in n8n. The workflows refer to them by name, so after importing, open each node that shows a credential warning and pick yours.
 
-### 2. Set up credentials in n8n
-
-Create the following credentials in your n8n instance:
-
-| Credential Name | Type | Fields Required |
+| Credential name in the files | Type | Used for |
 |---|---|---|
-| `Bitbucket OAuth2` | OAuth2 API | Authorization URL, Token URL, Client ID, Client Secret |
-| `Google Docs OAuth` | Google Docs OAuth2 API | Connect via Google account |
-| `Google Sheets account` | Google Sheets OAuth2 API | Connect via Google account |
+| `Bitbucket OAuth2` | OAuth2 API | Reading PRs, diffs and commits (`repository` read scope) |
+| `Deep Seek Key (Header Auth)` | Header Auth (`Authorization: Bearer …`) | All AI calls (DeepSeek V4 Pro for analysis/writing, Flash for Radar) |
+| `Hyperzod Guide Editor Pilot` | Header Auth | The help-centre (Payload CMS) API: saving drafts, uploading pictures |
+| `GitHub - guide shots dispatch` | Header Auth (`Authorization: Bearer <fine-grained token>`) | Starting the runner and checking it really started (Actions read + Contents read/write on the runner repo only) |
 
-**Bitbucket OAuth2 settings:**
-- Grant Type: `Authorization Code`
-- Authorization URL: `https://bitbucket.org/site/oauth2/authorize`
-- Access Token URL: `https://bitbucket.org/site/oauth2/access_token`
-- Scope: `repository`
-- Authentication: `Header`
-- Callback URL to set in Bitbucket: `https://oauth.n8n.cloud/oauth2/callback` *(n8n Cloud)* or `https://your-instance/rest/oauth2-credential/callback` *(self-hosted)*
+No key or token is stored inside the workflow files. All of them live in n8n credentials or in the settings data table.
 
-### 3. Create the Bitbucket OAuth consumer
+### 2. Data tables
 
-In Bitbucket workspace settings → **OAuth consumers** → **Add consumer**:
-- Callback URL: *(from n8n credential form above)*
-- Permissions: `Repositories → Read`, `Pull requests → Read`
+Create these n8n data tables (all columns are text unless marked):
 
-### 4. Set up the Slack slash command
-
-In your Slack app settings:
-- Create a slash command `/createguide`
-- Request URL: `https://your-n8n-instance/webhook/slack-createguide-v2`
-- Method: POST
-
-### 5. Import the workflow
-
-1. Open `workflow-template.json`
-2. Replace all placeholder values (see table below)
-3. Import into n8n via **Workflows → Import from file**
-4. Update each node's credential references to match your n8n credential names
-
-### 6. Configure placeholder values
-
-Replace these in `workflow-template.json` before importing:
-
-| Placeholder | Where | What to put |
+| Table | Columns | Purpose |
 |---|---|---|
-| `YOUR_ANTHROPIC_API_KEY` | Claude nodes (headers) | Your Anthropic API key |
-| `YOUR_SLACK_WEBHOOK_URL` | Gate 1, Gate 2, Gate 3 nodes | Your Slack incoming webhook URL |
-| `YOUR_GOOGLE_DRIVE_FOLDER_ID` | Create Google Doc node | ID of your Documentation Drafts folder |
-| `YOUR_BITBUCKET_WORKSPACE` | All Fetch nodes | Your Bitbucket workspace slug |
-| `YOUR_GOOGLE_SHEETS_DOC_ID` | Google Sheets nodes | ID of your staging spreadsheet |
+| `guide_pilot_settings` | `key`, `value` | Settings rows: `slack_webhook_url`, `run_lock` (one run at a time, 120 min), `draft_helper_token` (only for the helper), plus the test-store login used by the runner |
+| `guide_setup_memory` | `key`, `value` | One row `memory`: what the runner already set up on the test store. Clear it if the test store is reset |
+| `guide_run_usage` | `run_at`, `guide`, `kind`, `execution_id`, `details`, `writing_tokens` (number), `screenshot_tokens` (number), `est_cost_usd` (number), `setup_minutes`, `screenshot_run_minutes`, `total_minutes` (numbers) | Cost and time of every run |
+| `panel_map` | `panel`, `path`, `menu_path`, `opens`, `contents`, `map_version` | Map of the admin, merchant, theme and Autozod screens. The newest `map_version` per panel is used |
+| `feature_radar_features` | `feature_id`, `name`, `about`, `status`, `decision`, `article`, `pr_urls`, `repos`, `branch_groups`, `first_seen`, `last_change`, `notified_on`, `wait_until`, `waiting_for`, `action_token`, `guide_started_at` | Every feature the Radar follows |
+| `feature_radar_catalog` | `slug`, `title`, `location`, `about`, `sections` | The existing help-centre articles, so the Radar can say "update" instead of "new" |
+| `feature_radar_state` | `key`, `value` | When the Radar last ran |
+
+### 3. Replace the placeholders
+
+Search each file for `YOUR_` and replace:
+
+| Placeholder | What to put |
+|---|---|
+| `YOUR_N8N_HOST` | Your n8n host, e.g. `yourname.app.n8n.cloud` |
+| `YOUR_BITBUCKET_WORKSPACE` | Your Bitbucket workspace slug |
+| `YOUR_SLACK_TEAM_ID` | Your Slack team ID (only requests from this team are accepted) |
+| `YOUR_HELP_CENTRE_HOST` | Your help-centre host. The code saves drafts to help-centre **workspace 39**; change that number to your own workspace ID |
+| `YOUR_GITHUB_OWNER/YOUR_SHOTS_REPO` | The GitHub repository that runs the screenshot job |
+| `YOUR_TABLE_…` | The ID of the matching data table from step 2 |
+| `YOUR_WORKFLOW_ID_…` | The ID n8n gives each workflow after import (the Error Alerts ID goes in the other workflows' settings) |
+| `YOUR_CREDENTIAL_ID` | Leave it. Selecting the credential in the node fills it in |
+
+Prompts and screen names in the Code nodes are written for the Hyperzod product (store areas, panels, repo names). For another product, edit those texts.
+
+### 4. Slack
+
+- Slash command `/createguide` → Request URL `https://YOUR_N8N_HOST/webhook/slack-createguide`, method POST.
+- Put a Slack incoming-webhook address for your guides channel in `guide_pilot_settings` (key `slack_webhook_url`).
+
+### 5. Import and turn on
+
+1. Import the five JSON files (**Workflows → Import from file**).
+2. Set **Guide Builder — Error Alerts** as the error workflow of the Guide Builder and both Radar workflows.
+3. Run one `/createguide` with a single small PR as a test, then turn the workflows on.
 
 ---
 
 ## Usage
 
-In your Slack channel, type:
-
 ```
-/createguide https://bitbucket.org/your-workspace/repo/pull-requests/123
-```
-
-For multiple PRs (feature spanning several repos):
-
-```
-/createguide https://bitbucket.org/your-workspace/repo-a/pull-requests/45
-             https://bitbucket.org/your-workspace/repo-b/pull-requests/67
+/createguide https://bitbucket.org/YOUR_BITBUCKET_WORKSPACE/repo-a/pull-requests/45
+             https://bitbucket.org/YOUR_BITBUCKET_WORKSPACE/repo-b/pull-requests/67
+             Note: the feature is called Automations in the admin panel. Cover triggers, actions and retries.
 ```
 
-With a context hint:
-
-```
-/createguide https://bitbucket.org/your-workspace/repo/pull-requests/123
-This is the new checkout redesign — focus on the tenant admin settings
-```
-
-The workflow will:
-1. Post the Claude analysis to your `#user-guide` channel for review
-2. Wait for you to click **"Approve — Generate Guide"**
-3. Generate the full guide and post the Google Doc link
+- Up to **40 PR links**. Any other text is passed to the writer as a note.
+- `update: <article-slug>` updates an existing guide instead of writing a new one.
+- You get a private "started" reply at once and private progress notes after the first steps. The finished summary with the draft link goes to the guides channel.
+- Only one guide runs at a time. A second request while one is running is told to wait.
 
 ---
 
-## Workflow Nodes (Manual Path)
+## Cost and time
 
-| # | Node | Type | What it does |
+Real runs (DeepSeek prices per 1M tokens: V4 Pro $1.32 input / $0.132 cached / $3.96 output; Flash $0.44 / $0.044 / $1.32):
+
+| Guide | Size | Cost | Time |
 |---|---|---|---|
-| 1 | Slack /createguide Webhook | Webhook | Receives the slash command from Slack |
-| 2 | Parse Slack Command | Code | Extracts PR URLs and context hint from message |
-| 3 | Split PRs | Code | Creates one item per PR for sequential fetching |
-| 4 | Fetch PR Metadata | HTTP Request | Calls Bitbucket API — title, description, author |
-| 5 | Fetch Diffstat | HTTP Request | Calls Bitbucket API — changed files and line counts |
-| 6 | Fetch Commits | HTTP Request | Calls Bitbucket API — commit messages |
-| 7 | Fetch Diff | HTTP Request | Calls Bitbucket API — raw code diff (text) |
-| 8 | Aggregate PR Data | Code | Merges all fetched data into a single pr_group object |
-| 9 | Build Analysis Payload | Code | Assembles the prompt for Claude PR analysis |
-| 10 | Claude — PR Analysis | HTTP Request | Calls Anthropic API — returns structured JSON analysis |
-| 11 | Parse Analysis | Code | Extracts and parses Claude's JSON response |
-| 12 | Gate 2 — Slack Notification | HTTP Request | Posts analysis summary to Slack with Approve button |
-| 13 | Gate 2 — Wait for Approval | Wait | Pauses until a human clicks Approve in Slack |
-| 14 | Build Guide Payload | Code | Assembles the guide writing prompt for Claude |
-| 15 | Claude — Generate Guide | HTTP Request | Calls Anthropic API — returns full Markdown guide |
-| 16 | Parse Guide | Code | Extracts guide text, sets document title |
-| 17 | Create Google Doc Draft | Google Docs | Creates new doc in Documentation Drafts folder |
-| 18 | Insert Guide Content | HTTP Request | Inserts guide text via Google Docs batchUpdate API |
-| 19 | Mark Staging Rows Done | Google Sheets | Updates staging sheet status to done |
-| 20 | Gate 3 — Draft Ready | HTTP Request | Posts final Slack notification with Google Doc link |
+| Task Cancellation (small) | a few PRs | $0.39 | — |
+| OAuth Apps (medium) | 2.55 MB of code | $2.86 | 28 min |
+| Automations (large) | 36 PRs | ~$3–4 | 35–50 min |
+| North (update of a large guide) | — | $4.14 | — |
+
+The test-store explore step adds about **$0.55 and ~25 minutes**. The Radar costs a few cents a day. GitHub Actions minutes for the runner are on top. Every run's cost is written to `guide_run_usage` and shown in the Slack summary.
 
 ---
 
-## AI Model
+## Screenshot runner
 
-Both AI steps use **Claude claude-sonnet-4-6** via the Anthropic API (`https://api.anthropic.com/v1/messages`).
+A separate GitHub repository runs the test-store work, so n8n never has to run a browser:
 
-| Step | Purpose | Max Output |
-|---|---|---|
-| PR Analysis | Reads code diff, returns structured JSON on user impact | 2,048 tokens |
-| Guide Generation | Writes full user-facing Markdown guide | 4,096 tokens |
+- **explore**: follows a checklist built from the PRs and reports what is on screen, what worked and what could not be tried. The writer and the fact-check use these notes.
+- **shots**: walks through the feature step by step in guide order (fills forms, presses the feature's own buttons, sends messages only to the test customer) and captures tight screenshots: no arrows, no blank space, personal data blurred.
+- Screens it visits that are not in `panel_map` are sent back and added to the map.
+- It first switches the feature on and creates any test data the guide needs, using the guide's own steps. Nothing is hard-coded per feature.
 
-The guide always follows this structure:
-```
-# Guide Title
-
-## Overview
-## How to Use It
-## What You Can Do
-## Things to Know
-```
-
-Rules enforced via system prompt: no technical terms, second person, clean Markdown only.
+It needs these GitHub secrets: the test-store login and address, and a DeepSeek key. None of them are in this repo.
 
 ---
 
-## Cost
+## Safety rules built in
 
-Claude API pricing (claude-sonnet-4-6): $3/M input tokens · $15/M output tokens
+- Drafts only. Nothing is ever published by the system.
+- One run at a time (lock in `guide_pilot_settings`, freed at the end or by Error Alerts).
+- Slack requests are accepted only from your own Slack team. Radar links carry a per-feature secret token. The runner's results are accepted only with that run's one-time token.
+- Test code, snapshots, mocks and other-language files are never sent to the AI.
 
-| Scenario | Approx. Cost Per Run |
-|---|---|
-| Single small PR | ~$0.05 |
-| Single medium PR | ~$0.07 |
-| 3 PRs, large feature | ~$0.16 |
-
-100 guides/month ≈ $5–15 in Claude API fees.
+See [DEVELOPMENT.md](DEVELOPMENT.md) for how it was built and the problems solved along the way.
