@@ -12,6 +12,7 @@ The whole system was designed, built, debugged and deployed from VS Code with **
 | **Pilot** (Nov 2026) | 82 nodes. Full-diff evidence, a fact-check of every section against its code, screenshots on a test store, drafts saved straight into the help centre. |
 | **Guide Builder** (Dec 2026) | 111 nodes. Explore-before-writing, walk-through screenshots, large-feature writing in parts, update mode, cost logging, one-run lock. |
 | **Feature Radar** | Finds shipped features every morning so nobody has to remember to ask for a guide. |
+| **Draft first** (23 Dec 2026) | 105 nodes. The draft is saved before any screenshot is taken; pictures are kept on GitHub and added by a separate small workflow. Tested offline and on GitHub with sample pictures; first full run still to come. |
 
 ---
 
@@ -31,6 +32,11 @@ Instead of loading each screen cold, the runner uses the feature step by step in
 
 ### Very large features
 Features with more than about 1.2 MB of code are written in parts from an outline, and parts that get cut off are continued. When the writer's input is still too big, the largest interface files are cut first, then finding details. Test snapshots, mocks and other-language files are never sent. Test files are left out above 600 KB.
+
+### The guide first, the pictures after
+Two very large guides were lost although they were completely written. They existed only inside an n8n run that was waiting for screenshots, and that run had grown to 51 and 68 MB. n8n has to load the whole run again to continue, and both runs crashed at that point, most likely because n8n ran out of memory. A crash like that sends no error alert either.
+
+So the order changed: save the draft, tell Slack, end the big run, and only then add pictures through a small workflow that carries no code or guide data. GitHub keeps the pictures until they are confirmed in the draft, so a failed delivery can be repeated without taking them again. Replaying saved runs of real guides through the changed steps, with failures added on purpose, made it possible to test this without paying for new guides.
 
 ### Never let a messy run die
 Bad findings, an unreadable PR answer or a broken AI answer are retried (3 times for analysis and writing), cleaned up, or left out and named in the reviewer notes. The guide still arrives. Real failures go to **Error Alerts**, which also frees the run lock and resets the Radar feature so its Create link works again.

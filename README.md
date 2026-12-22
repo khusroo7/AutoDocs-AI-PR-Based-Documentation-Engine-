@@ -19,17 +19,18 @@ Feature Radar reads PRs merged to master                         │
             │ Create                                             │
             └──────────────────────────────┬─────────────────────┘
                                            ▼
-                                   Guide Builder (111 nodes)
+                                   Guide Builder (105 nodes)
   1. Fetch every PR in full: diff, changed files, commits (up to 40 PRs)
   2. Analyse each PR with DeepSeek, in ~150 KB parts, then merge all findings
   3. Explore: a feature checklist is tried on the test store by a GitHub runner
   4. Write the guide in house style (large features are written in parts from an outline)
   5. Fact-check every section against only its own code, plus one "what's missing" check
-  6. Screenshots: the runner walks through the feature in guide order and captures each step
-  7. Save an unpublished draft in the help centre, with short reviewer notes at the end
-  8. Post a summary in Slack: draft link, cost, time, anything that needs a human look
+  6. Save an unpublished draft in the help centre straight away, with short reviewer notes at the end
+  7. Slack: draft link, cost, time, anything that needs a human look
+  8. Pictures after that: the runner walks through the feature and captures each step;
+     Add pictures puts them in the draft and Slack says "Pictures finished"
                                            │
-                       any failure → Error Alerts → Slack + Create link works again
+       any failure → Error Alerts → Slack        silent crash → Watch a run → Slack
 ```
 
 ### What makes the guides good
@@ -39,6 +40,7 @@ Feature Radar reads PRs merged to master                         │
 - **Growth features** (marketing, loyalty, campaigns) get ideas to try and results to expect. **Operational features** get task-first steps.
 - **What connected apps can do is always covered.** For integrations and AI connectors, the guide lists what an outside app is allowed to do, even when there is no screen for it.
 - **Update mode** (`update: <article-slug>`) rewrites only the sections that changed. It keeps the published pictures and adds a "When to use it" line for each new option.
+- **The guide is safe before any screenshot is taken.** Every picture starts as a "Screenshot needed" note in the saved draft. If the screenshots fail, you still have the guide.
 - **Problems in the data never stop a run.** A PR that can't be read, or an AI answer that comes back broken, is retried or left out and named in the reviewer notes. The guide still arrives.
 
 ---
@@ -48,12 +50,14 @@ Feature Radar reads PRs merged to master                         │
 | File | Workflow | What it does |
 |---|---|---|
 | [`workflows/guide-builder-createguide.json`](workflows/guide-builder-createguide.json) | **Guide Builder** — /createguide → Help Centre Draft | The main pipeline (steps 1–8 above). |
+| [`workflows/guide-builder-add-pictures.json`](workflows/guide-builder-add-pictures.json) | **Guide Builder — Add pictures** | Called by the screenshot runner. Uploads each picture, swaps only the "Screenshot needed" notes in the draft, reads the draft again to confirm it, and posts "Pictures finished". Other edits stay as they are, and published articles are never touched. |
+| [`workflows/guide-builder-watch-run.json`](workflows/guide-builder-watch-run.json) | **Guide Builder — Watch a run** | Started with every guide. Checks its progress every 30 minutes and tells Slack when a run died without an error or the pictures never came. |
 | [`workflows/guide-builder-error-alerts.json`](workflows/guide-builder-error-alerts.json) | **Guide Builder — Error Alerts** | Error workflow: posts the failed step to Slack, frees the run lock and sets the Radar feature back to `ready`. |
 | [`workflows/feature-radar-daily.json`](workflows/feature-radar-daily.json) | **Feature Radar — Daily 6 am** | Finds shipped features and posts the morning summary. |
 | [`workflows/feature-radar-slack-links.json`](workflows/feature-radar-slack-links.json) | **Feature Radar — Slack links** | Handles the Create / Skip links. Each link carries its own secret token. A second click within 3 hours does not start a second guide. |
 | [`workflows/guide-draft-helper.json`](workflows/guide-draft-helper.json) | **Guide Draft Helper** (optional) | A small protected webhook that lists drafts, shows a draft's numbered blocks and adds a picture after a chosen block. It refuses published articles. |
 
-The **test-store runner** (explore + screenshots) lives in a separate private repository. It is a Python + Playwright job on GitHub Actions, started by the Guide Builder with a `repository_dispatch` event. Each run gets a one-time token and an n8n resume address, and it sends its results back to that address. See [Screenshot runner](#screenshot-runner) below.
+The **test-store runner** (explore + screenshots) lives in a separate private repository. It is a Python + Playwright job on GitHub Actions, started by the Guide Builder with a `repository_dispatch` event. Each run gets a one-time token, which it must send back with its results. See [Screenshot runner](#screenshot-runner) below.
 
 ---
 
@@ -79,6 +83,7 @@ Create these n8n data tables (all columns are text unless marked):
 | Table | Columns | Purpose |
 |---|---|---|
 | `guide_pilot_settings` | `key`, `value` | Settings rows: `slack_webhook_url`, `run_lock` (one run at a time, 120 min), `draft_helper_token` (only for the helper), plus the test-store login used by the runner |
+| `guide_runs` | `execution_id`, `started_at`, `updated_at`, `stage`, `title`, `article_id`, `token`, `slots`, `guide_text`, `reviewer_notes` | One row per guide: how far it got, its draft, where each picture goes, and the written text until the draft is saved |
 | `guide_setup_memory` | `key`, `value` | One row `memory`: what the runner already set up on the test store. Clear it if the test store is reset |
 | `guide_run_usage` | `run_at`, `guide`, `kind`, `execution_id`, `details`, `writing_tokens` (number), `screenshot_tokens` (number), `est_cost_usd` (number), `setup_minutes`, `screenshot_run_minutes`, `total_minutes` (numbers) | Cost and time of every run |
 | `panel_map` | `panel`, `path`, `menu_path`, `opens`, `contents`, `map_version` | Map of the admin, merchant, theme and Autozod screens. The newest `map_version` per panel is used |
@@ -98,7 +103,8 @@ Search each file for `YOUR_` and replace:
 | `YOUR_HELP_CENTRE_HOST` | Your help-centre host. The code saves drafts to help-centre **workspace 39**; change that number to your own workspace ID |
 | `YOUR_GITHUB_OWNER/YOUR_SHOTS_REPO` | The GitHub repository that runs the screenshot job |
 | `YOUR_TABLE_…` | The ID of the matching data table from step 2 |
-| `YOUR_WORKFLOW_ID_…` | The ID n8n gives each workflow after import (the Error Alerts ID goes in the other workflows' settings) |
+| `YOUR_WORKFLOW_ID_…` | The ID n8n gives each workflow after import (the Error Alerts ID goes in the other workflows' settings; the Watch a run ID goes in the Guide Builder's `Watch this run` node) |
+| `guide-pictures-YOUR_SECRET` | A private webhook path of your own, the same in Add pictures and in the Guide Builder's `Shots: start GitHub run` node. Keep the `guide-pictures-` start |
 | `YOUR_CREDENTIAL_ID` | Leave it. Selecting the credential in the node fills it in |
 
 Prompts and screen names in the Code nodes are written for the Hyperzod product (store areas, panels, repo names). For another product, edit those texts.
@@ -110,8 +116,8 @@ Prompts and screen names in the Code nodes are written for the Hyperzod product 
 
 ### 5. Import and turn on
 
-1. Import the five JSON files (**Workflows → Import from file**).
-2. Set **Guide Builder — Error Alerts** as the error workflow of the Guide Builder and both Radar workflows.
+1. Import the seven JSON files (**Workflows → Import from file**).
+2. Set **Guide Builder — Error Alerts** as the error workflow of the Guide Builder, Add pictures, Watch a run and both Radar workflows.
 3. Run one `/createguide` with a single small PR as a test, then turn the workflows on.
 
 ---
@@ -139,8 +145,9 @@ Real runs (DeepSeek prices per 1M tokens: V4 Pro $1.32 input / $0.132 cached / $
 |---|---|---|---|
 | Task Cancellation (small) | a few PRs | $0.39 | — |
 | OAuth Apps (medium) | 2.55 MB of code | $2.86 | 28 min |
-| Automations (large) | 36 PRs | ~$3–4 | 35–50 min |
 | North (update of a large guide) | — | $4.14 | — |
+
+A large new feature (30 to 40 PRs) is estimated at $3–5; that is an estimate, not a measured run.
 
 The test-store explore step adds about **$0.55 and ~25 minutes**. The Radar costs a few cents a day. GitHub Actions minutes for the runner are on top. Every run's cost is written to `guide_run_usage` and shown in the Slack summary.
 
@@ -153,6 +160,7 @@ A separate GitHub repository runs the test-store work, so n8n never has to run a
 - **explore**: follows a checklist built from the PRs and reports what is on screen, what worked and what could not be tried. The writer and the fact-check use these notes.
 - **shots**: walks through the feature step by step in guide order (fills forms, presses the feature's own buttons, sends messages only to the test customer) and captures tight screenshots: no arrows, no blank space, personal data blurred.
 - Screens it visits that are not in `panel_map` are sent back and added to the map.
+- Every picture is saved the moment it is accepted and kept on GitHub for up to 7 days. Sending them is a separate job: it keeps trying for about 8 minutes, and if n8n was down longer, re-running only that job sends the same pictures again, free. GitHub deletes its copy once every picture is confirmed in the draft.
 - It first switches the feature on and creates any test data the guide needs, using the guide's own steps. Nothing is hard-coded per feature.
 
 It needs these GitHub secrets: the test-store login and address, and a DeepSeek key. None of them are in this repo.
@@ -162,7 +170,7 @@ It needs these GitHub secrets: the test-store login and address, and a DeepSeek 
 ## Safety rules built in
 
 - Drafts only. Nothing is ever published by the system.
-- One run at a time (lock in `guide_pilot_settings`, freed at the end or by Error Alerts).
+- One run at a time (lock in `guide_pilot_settings`, freed when the pictures are finished, or by Error Alerts or Watch a run).
 - Slack requests are accepted only from your own Slack team. Radar links carry a per-feature secret token. The runner's results are accepted only with that run's one-time token.
 - Test code, snapshots, mocks and other-language files are never sent to the AI.
 

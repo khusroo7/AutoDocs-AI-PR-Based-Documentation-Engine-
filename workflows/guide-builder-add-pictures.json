@@ -1,0 +1,1342 @@
+{
+  "name": "Guide Builder — Add pictures",
+  "nodes": [
+    {
+      "id": "d2dcd9fc-c673-539b-b0fa-332512332846",
+      "name": "How it works",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -60,
+        -420
+      ],
+      "parameters": {
+        "content": "## Guide Builder — Add pictures\nThe guide is already saved as a draft. When GitHub has the screenshots, it calls this workflow (it must send the guide's own secret token):\n1. **status**: which \"Screenshot needed\" notes are still open in the draft.\n2. **picture**: one picture at a time is uploaded to the help centre.\n3. **finish**: the notes are swapped for the pictures, the draft is read again to confirm it, and #user-guide gets the \"Pictures finished\" message.\n\nOnly those notes are changed; everything else in the draft stays as it is. Published articles are never touched. Sending twice is safe. When every picture is confirmed, GitHub deletes its own copy.",
+        "width": 900,
+        "height": 300
+      }
+    },
+    {
+      "id": "230c2a4d-4f97-50a4-a4f8-e8240af43ff1",
+      "name": "Pictures from GitHub",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "guide-pictures-YOUR_SECRET",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "dba3d26b-ea6c-5473-aa99-29591cef0a73",
+      "name": "Get guide run",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "YOUR_TABLE_GUIDE_RUNS",
+          "mode": "id"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "execution_id",
+              "condition": "eq",
+              "keyValue": "={{ String($json.body.guide_run || 'none') }}"
+            }
+          ]
+        },
+        "returnAll": true
+      }
+    },
+    {
+      "id": "2c4b0b8d-c20d-5086-aeaf-66c7fd18b513",
+      "name": "Check request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Only the GitHub run that this guide started may add pictures: it must send the guide run number and that run's secret token.\nconst b = $('Pictures from GitHub').first().json.body || {};\nconst row = ($input.all().map(i => i.json || {}).find(r => r.execution_id && String(r.execution_id) === String(b.guide_run || ''))) || null;\nconst no = (status, reason) => [{ json: { ok: false, status, answer: { done: false, reason } } }];\nif (!row || typeof row.token !== 'string' || row.token.length < 30 || b.token !== row.token) return no(403, 'Unknown guide run or wrong token');\nif (!['status', 'picture', 'finish'].includes(b.action)) return no(400, 'Unknown action');\nconst article_id = Number(row.article_id);\nlet slots = []; try { slots = JSON.parse(row.slots || '[]'); } catch (e) { slots = []; }\nif (!Number.isSafeInteger(article_id) || article_id < 1 || !Array.isArray(slots)) return no(409, 'This guide has no draft yet');\nconst clean = slots.filter(s => s && /^shot_\\d{1,2}$/.test(s.id) && typeof s.description === 'string');\nif (b.action === 'picture' && !clean.some(s => s.id === b.id)) return no(400, 'Unknown picture');\nreturn [{ json: { ok: true, status: 200, action: b.action, picture_id: b.action === 'picture' ? b.id : null, force: b.force === true, guide_run: String(row.execution_id), article_id, title: String(row.title || 'Guide'), stage: String(row.stage || ''), slots: clean } }];\n"
+      }
+    },
+    {
+      "id": "4ab3df30-86b1-5070-895b-076420632d70",
+      "name": "Request ok?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "0aaf3400",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "58e33dec-94ad-5211-bf48-c8539878faa5",
+      "name": "Respond",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1980,
+        340
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json.answer) }}",
+        "options": {
+          "responseCode": "={{ $json.status }}"
+        }
+      }
+    },
+    {
+      "id": "862cb435-c22b-5b7c-b40a-4ba3d9fc074c",
+      "name": "Read draft",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput",
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://YOUR_HELP_CENTRE_HOST/api/articles/' + $('Check request').first().json.article_id + '?draft=true&workspace=39&depth=0' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "YOUR_CREDENTIAL_ID",
+          "name": "Hyperzod Guide Editor Pilot"
+        }
+      }
+    },
+    {
+      "id": "b81dae16-8a0d-5eeb-ad90-cae2cde1986a",
+      "name": "Look at draft",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Where each planned picture stands in the draft right now: still a \"Screenshot needed\" note, already a picture, or removed by someone.\nconst c = $('Check request').first().json, r = $input.first().json || {};\nlet d = r.body ?? r.data; if (typeof d === 'string') { try { d = JSON.parse(d); } catch (e) { d = null; } }\nif (d && d.doc) d = d.doc;\nconst out = (route, status, answer, more) => [{ json: { route, status, answer, ...(more || {}) } }];\nif (r.statusCode === 404) return out('answer', 409, { done: false, reason: 'The draft was deleted' }, { gone: true });\nconst kids = d?.content?.root?.children;\nif (r.statusCode !== 200 || d?.id !== c.article_id || !Array.isArray(kids)) return out('answer', 503, { done: false, reason: 'The help centre did not answer properly' });\nconst textOf = n => !n || typeof n !== 'object' ? '' : typeof n.text === 'string' ? n.text : (n.children || []).map(textOf).join('');\nconst noteText = n => n.type === 'block' && n.fields?.blockType === 'callout' ? textOf(n.fields.body?.root).trim() : '';\nconst wanted = s => ('📸 Screenshot needed: ' + s.description).trim();\nconst slots = c.slots.map(s => {\n  let at = kids.findIndex(n => n.type === 'block' && n.fields?.id === s.block_id && noteText(n).startsWith('📸'));\n  if (at < 0) { const same = kids.map((n, i) => noteText(n) === wanted(s) ? i : -1).filter(i => i >= 0); at = same.length === 1 ? same[0] : -1; }\n  const there = kids.some(n => n.type === 'guide-image' && ((s.media_id && n.data?.mediaId === s.media_id) || n.data?.alt === s.description));\n  return { ...s, state: at >= 0 ? 'needed' : there ? 'in_draft' : 'removed', at };\n});\nconst ids = st => slots.filter(s => s.state === st).map(s => s.id);\nconst editable = d._status === 'draft' && d.publishedAt == null;\nconst answer = { needed: editable ? ids('needed') : [], in_draft: ids('in_draft'), removed: ids('removed') };\nif (c.action === 'status') return out('answer', 200, answer);\nif (c.action === 'picture') return editable && answer.needed.includes(c.picture_id) ? out('picture', 200, answer) : out('answer', 200, { reason: 'This picture is not needed in the draft any more' });\n// Someone saved the draft in the last 2 minutes: they are probably typing, so ask the GitHub run to come back in a minute\nif (editable && !c.force && answer.needed.length && Date.now() - Date.parse(d.updatedAt || 0) < 120000 && c.stage === 'pictures' && Date.now() - Date.parse(d.createdAt || 0) > 300000)\n  return out('answer', 200, { busy: true });\nreturn out('finish', 200, answer, { slots, editable });\n"
+      }
+    },
+    {
+      "id": "cd2e9c0f-bb53-5bae-881f-99346848f5a0",
+      "name": "Upload a picture?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "53562aab",
+              "leftValue": "={{ $json.route === 'picture' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "8c8cea0c-748e-5a85-818a-90216e00a75d",
+      "name": "Make picture file",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        -120
+      ],
+      "parameters": {
+        "jsCode": "// Turns the picture sent by GitHub into a PNG file. Only complete, real PNGs of at most 8 MB are accepted.\nconst c = $('Check request').first().json, b = $('Pictures from GitHub').first().json.body;\nconst no = reason => [{ json: { usable: false, status: 200, answer: { reason } } }];\nif (typeof b.png_b64 !== 'string' || b.png_b64.length > 11200000) return no('Picture missing or larger than 8 MB');\nconst buf = Buffer.from(b.png_b64, 'base64'), sig = [137, 80, 78, 71, 13, 10, 26, 10];\nif (buf.length < 45 || !sig.every((v, n) => buf[n] === v) || buf.toString('ascii', 12, 16) !== 'IHDR') return no('Not a usable PNG');\nconst width = buf.readUInt32BE(16), height = buf.readUInt32BE(20);\nif (!width || !height || width > 30000 || height > 30000) return no('Invalid picture size');\nlet off = 8, idat = false, end = false, n = 0;\nwhile (off + 12 <= buf.length && n++ < 10000) {\n  const size = buf.readUInt32BE(off), type = buf.toString('ascii', off + 4, off + 8), next = off + 12 + size;\n  if (next > buf.length) break;\n  if (type === 'IDAT') idat = true;\n  if (type === 'IEND') { end = next === buf.length; break; }\n  off = next;\n}\nif (!idat || !end) return no('The picture is cut off');\n// A file name no other upload has used: the help centre fails when it has to rename a clashing name\nconst name = 'guide-' + c.guide_run.replace(/\\D/g, '') + '-' + c.picture_id.replace(/\\D/g, '') + '-' + Date.now().toString(36) + '.png';\nreturn [{ json: { usable: true, width, height, description: c.slots.find(s => s.id === c.picture_id).description }, binary: { data: await this.helpers.prepareBinaryData(buf, name, 'image/png') } }];\n"
+      }
+    },
+    {
+      "id": "3b5e25cc-bb66-5e40-94a6-1720ca5aa864",
+      "name": "Picture usable?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1760,
+        -120
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "405f4262",
+              "leftValue": "={{ $json.usable }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "5678e24f-6f05-55b4-84d4-2c0f3e4c79f2",
+      "name": "Upload picture",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "onError": "continueRegularOutput",
+      "position": [
+        1980,
+        -160
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://YOUR_HELP_CENTRE_HOST/api/media?workspace=39",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "file",
+              "inputDataFieldName": "data"
+            },
+            {
+              "name": "_payload",
+              "value": "={{ JSON.stringify({ workspace: 39, alt: $json.description }) }}"
+            }
+          ]
+        },
+        "options": {
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 60000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "YOUR_CREDENTIAL_ID",
+          "name": "Hyperzod Guide Editor Pilot"
+        }
+      }
+    },
+    {
+      "id": "83af6e3f-609b-5333-a707-44e1655fc785",
+      "name": "Check upload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        -160
+      ],
+      "parameters": {
+        "jsCode": "const p = $('Make picture file').first().json, r = $input.first().json || {};\nlet b = r.body ?? r.data; if (typeof b === 'string') { try { b = JSON.parse(b); } catch (e) { b = null; } }\nconst d = b?.doc, ws = d?.workspace && typeof d.workspace === 'object' ? d.workspace.id : d?.workspace;\nconst path = typeof d?.url === 'string' ? d.url.replace(/^https:\\/\\/help\\.hyperzod\\.com/, '').split('?')[0] : '';\nconst ok = r.statusCode >= 200 && r.statusCode < 300 && Number.isSafeInteger(d?.id) && d.id > 0 && Number(ws) === 39 && d.width === p.width && d.height === p.height && /^\\/api\\/media\\/file\\/[A-Za-z0-9._-]+$/.test(path);\nreturn [{ json: ok ? { status: 200, answer: { media: { id: d.id, width: d.width, height: d.height, src: path + '?workspace=39' } } } : { status: 200, answer: { reason: 'Upload to the help centre failed' } } }];\n"
+      }
+    },
+    {
+      "id": "3f7541d6-73f0-5d89-838b-e839f8a35ef9",
+      "name": "Finish the draft?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1540,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "dfbf4a18",
+              "leftValue": "={{ $json.route === 'finish' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "f312dc37-a0db-558e-82d1-fa25b71f2d3a",
+      "name": "Put pictures in draft",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        140
+      ],
+      "parameters": {
+        "jsCode": "// Swaps only the \"Screenshot needed\" notes for their pictures. Every other block goes back exactly as it was read a moment ago.\nconst c = $('Check request').first().json, look = $('Look at draft').first().json, b = $('Pictures from GitHub').first().json.body;\nlet d = $('Read draft').first().json; d = d.body ?? d.data; if (typeof d === 'string') d = JSON.parse(d); if (d.doc) d = d.doc;\nconst content = d.content, kids = content.root.children;\nconst sent = Array.isArray(b.shots) ? b.shots.filter(s => s && typeof s === 'object').slice(0, 60) : [];\nconst okMedia = m => m && Number.isSafeInteger(m.id) && m.id > 0 && [m.width, m.height].every(v => Number.isSafeInteger(v) && v > 0 && v <= 30000) && typeof m.src === 'string' && /^\\/api\\/media\\/file\\/[A-Za-z0-9._-]+\\?workspace=39$/.test(m.src);\nconst added = [], used = new Set();\nif (look.editable) for (const s of look.slots) {\n  const got = sent.find(x => x.id === s.id);\n  if (s.state !== 'needed' || !got || got.captured !== true || !okMedia(got.media) || used.has(got.media.id)) continue;\n  used.add(got.media.id);\n  const m = got.media, ratio = m.height / m.width;\n  // Pop-ups and other tall pictures look oversized at full width (the published guides shrink them)\n  kids[s.at] = { type: 'guide-image', version: 1, format: '', data: { mediaId: m.id, naturalWidth: m.width, naturalHeight: m.height, src: m.src, alt: s.description, caption: '', showCaption: false, width: ratio >= 1.2 ? 60 : ratio >= 0.75 ? 80 : 100, alignment: 'center' } };\n  added.push({ id: s.id, media_id: m.id });\n}\nreturn [{ json: { added, any: added.length > 0, blocks: kids.length, body: added.length ? { content, _status: 'draft' } : null } }];\n"
+      }
+    },
+    {
+      "id": "120df5a1-86b3-51b2-a34f-23752c05f57a",
+      "name": "Anything to add?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1980,
+        140
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "34199431",
+              "leftValue": "={{ $json.any }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "b83473d2-6703-5267-87ce-dd6514aa279b",
+      "name": "Save draft",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "onError": "continueRegularOutput",
+      "position": [
+        2200,
+        80
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ 'https://YOUR_HELP_CENTRE_HOST/api/articles/' + $('Check request').first().json.article_id + '?draft=true&workspace=39' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 45000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "YOUR_CREDENTIAL_ID",
+          "name": "Hyperzod Guide Editor Pilot"
+        }
+      }
+    },
+    {
+      "id": "8f86f4c5-4e07-5f30-bef3-b6ff705d3ed2",
+      "name": "Read draft again",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput",
+      "position": [
+        2420,
+        80
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://YOUR_HELP_CENTRE_HOST/api/articles/' + $('Check request').first().json.article_id + '?draft=true&workspace=39&depth=0' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "YOUR_CREDENTIAL_ID",
+          "name": "Hyperzod Guide Editor Pilot"
+        }
+      }
+    },
+    {
+      "id": "2ebd6fe5-14a9-54db-a321-88eea795f4b6",
+      "name": "Check draft",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2640,
+        140
+      ],
+      "parameters": {
+        "jsCode": "// Confirms from a fresh read that the pictures really are in the draft and that no block was lost, then sums up the run.\nconst c = $('Check request').first().json, look = $('Look at draft').first().json, put = $('Put pictures in draft').first().json, b = $('Pictures from GitHub').first().json.body;\nlet verified = [];\nif (put.any) {\n  const s = $('Save draft').first().json || {}, r = $('Read draft again').first().json || {};\n  let d = r.body ?? r.data; if (typeof d === 'string') { try { d = JSON.parse(d); } catch (e) { d = null; } } if (d && d.doc) d = d.doc;\n  const kids = d?.content?.root?.children;\n  if (!(s.statusCode >= 200 && s.statusCode < 300) || r.statusCode !== 200 || !Array.isArray(kids)) return [{ json: { status: 503, answer: { done: false, reason: 'The draft could not be saved' }, finished: false } }];\n  const have = new Set(kids.filter(n => n.type === 'guide-image').map(n => n.data?.mediaId));\n  verified = put.added.filter(a => have.has(a.media_id));\n}\nconst slots = look.slots.map(s => { const a = verified.find(v => v.id === s.id); const { at, ...rest } = s; return a ? { ...rest, state: 'in_draft', media_id: a.media_id } : rest; });\nconst sent = Array.isArray(b.shots) ? b.shots.filter(s => s && typeof s === 'object').slice(0, 60) : [];\nconst inDraft = slots.filter(s => s.state === 'in_draft').map(s => s.id);\nconst missing = slots.filter(s => s.state === 'needed').map(s => ({ description: s.description, note: String((sent.find(x => x.id === s.id) || {}).note || b.problem || 'Not captured').slice(0, 160) }));\n// A picture that was taken but has no place any more stays on GitHub for 7 days\nconst homeless = sent.filter(x => x.captured === true && !inDraft.includes(x.id)).length;\nreturn [{ json: { status: 200, answer: { done: true, in_draft: inDraft }, finished: true, first: c.stage !== 'done', newly_added: verified.length, total: slots.length, in_draft: inDraft.length, missing, homeless,\n  editable: look.editable, unchecked: sent.filter(x => inDraft.includes(x.id) && /not checked/i.test(x.note || '')).length,\n  kept: sent.filter(x => /^Kept the published/.test(x.caption || '')).length, replaced: sent.filter(x => /^Updated screenshot/.test(x.caption || '')).length,\n  github_run: String(b.run_id || '').replace(/\\D/g, ''), problem: b.problem ? String(b.problem).slice(0, 200) : null,\n  setup_failed: (Array.isArray(b.prep?.tasks) ? b.prep.tasks : []).filter(t => t && t.status === 'failed').map(t => String(t.summary || t.task || '').slice(0, 200)).slice(0, 5),\n  slots_json: JSON.stringify(slots.map(({ state, ...s }) => s)) } }];\n"
+      }
+    },
+    {
+      "id": "537f4472-f03a-5c85-a584-7c62262df425",
+      "name": "Respond: finished",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        2860,
+        20
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json.answer) }}",
+        "options": {
+          "responseCode": "={{ $json.status }}"
+        }
+      }
+    },
+    {
+      "id": "04064b3d-85bb-5d79-80de-4c310dd73c3c",
+      "name": "Finished?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2860,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "a9418796",
+              "leftValue": "={{ $json.finished }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "4841cdd0-36ca-5723-ae1b-d44144f0a8db",
+      "name": "Save guide run",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput",
+      "position": [
+        3080,
+        200
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "value": "YOUR_TABLE_GUIDE_RUNS",
+          "mode": "id"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "stage": "done",
+            "slots": "={{ $('Check draft').first().json.slots_json }}",
+            "guide_text": "",
+            "reviewer_notes": "",
+            "updated_at": "={{ new Date().toISOString() }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {},
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "execution_id",
+              "condition": "eq",
+              "keyValue": "={{ $('Check request').first().json.guide_run }}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "1010a3bf-4f97-5af1-ac39-21c0e2dfafb6",
+      "name": "Get settings",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "position": [
+        3300,
+        200
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "YOUR_TABLE_GUIDE_PILOT_SETTINGS",
+          "mode": "id"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": []
+        },
+        "returnAll": true
+      }
+    },
+    {
+      "id": "71d40604-1e0b-5905-bda5-1a47dfb6bd33",
+      "name": "Write Slack message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3520,
+        60
+      ],
+      "parameters": {
+        "jsCode": "// The second message in #user-guide. Sent once per guide, and again only when a repeated send added more pictures.\nconst x = $('Check draft').first().json, c = $('Check request').first().json;\nif (!x.finished || !(x.first || x.newly_added)) return [];\nconst rows = $('Get settings').all().map(r => r.json || {});\nconst url = (rows.find(r => r.key === 'slack_webhook_url') || {}).value;\nif (typeof url !== 'string' || !url.startsWith('https://hooks.slack.com/')) throw new Error('Slack address missing from the guide_pilot_settings data table');\nconst esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst link = '<https://YOUR_HELP_CENTRE_HOST/editor?workspace=39&id=' + c.article_id + '|' + esc(c.title) + '>';\nconst run = x.github_run ? '<https://github.com/YOUR_GITHUB_OWNER/YOUR_SHOTS_REPO/actions/runs/' + x.github_run + '|GitHub>' : 'GitHub';\nconst lines = [':camera: *Pictures finished for* ' + link, x.in_draft + ' of ' + x.total + ' pictures are in the draft.' + (x.kept || x.replaced ? ' Published pictures: ' + x.kept + ' kept, ' + x.replaced + ' replaced.' : '')];\nif (x.newly_added) lines.push(':warning: If the draft is open in a tab, reload the page before you edit it.');\nif (x.unchecked) lines.push(x.unchecked + ' picture(s) could not be checked automatically; please look at them.');\nif (x.problem) lines.push(':construction: ' + esc(x.problem));\nif (x.setup_failed.length) lines.push(':construction: Not set up on the test store: ' + esc(x.setup_failed.join('; ').slice(0, 300)));\nif (x.missing.length) lines.push('Still to add by hand (each has a \"Screenshot needed\" note in the draft):\\n' + x.missing.slice(0, 10).map(m => '• ' + esc(m.description.slice(0, 110)) + ' — _' + esc(m.note) + '_').join('\\n') + (x.missing.length > 10 ? '\\n• and ' + (x.missing.length - 10) + ' more' : ''));\nif (x.homeless) lines.push(x.homeless + ' picture(s) were taken but not added' + (x.editable ? '' : ' because the article is no longer a draft') + '. They stay on ' + run + ' for 7 days (guide-pictures).');\nreturn [{ json: { url, payload: { text: lines.join('\\n'), unfurl_links: false, unfurl_media: false } } }];\n"
+      }
+    },
+    {
+      "id": "4ce2e432-7224-5494-889e-d7e392dd2bb5",
+      "name": "Post to Slack",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "position": [
+        3740,
+        60
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.url }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.payload) }}",
+        "options": {
+          "timeout": 15000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "856fc762-1ced-5c06-96c0-9c17de01440b",
+      "name": "Get cost row",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "position": [
+        3520,
+        300
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "YOUR_TABLE_GUIDE_RUN_USAGE",
+          "mode": "id"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "execution_id",
+              "condition": "eq",
+              "keyValue": "={{ $('Check request').first().json.guide_run }}"
+            }
+          ]
+        },
+        "returnAll": true
+      }
+    },
+    {
+      "id": "6bfac643-63ab-5cb4-aa63-94f13105149f",
+      "name": "After the pictures",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3740,
+        300
+      ],
+      "parameters": {
+        "jsCode": "// What else to save when a guide's pictures are finished. Runs once per guide.\nconst x = $('Check draft').first().json, c = $('Check request').first().json, b = $('Pictures from GitHub').first().json.body;\nif (!x.finished || !x.first) return [];\nconst num = v => Number.isFinite(Number(v)) ? Math.max(0, Math.round(Number(v))) : 0;\nconst usage = {}; if (b.usage && typeof b.usage === 'object') for (const [m, u] of Object.entries(b.usage).slice(0, 6)) if (u && typeof u === 'object') usage[String(m).slice(0, 40)] = { calls: num(u.calls), prompt_tokens: num(u.prompt_tokens), cache_hit_tokens: num(u.cache_hit_tokens), completion_tokens: num(u.completion_tokens) };\n// $ per 1M tokens, same prices as \"Prepare Slack review\" in the Guide Builder\nconst PRICE = { pro: { miss: 1.32, hit: 0.132, out: 3.96 }, flash: { miss: 0.44, hit: 0.044, out: 1.32 } };\nconst tokens = Object.values(usage).reduce((n, u) => n + u.prompt_tokens + u.completion_tokens, 0);\nconst cost = Object.entries(usage).reduce((n, [m, u]) => { const p = /flash/i.test(m) ? PRICE.flash : PRICE.pro; return n + ((u.prompt_tokens - u.cache_hit_tokens) * p.miss + u.cache_hit_tokens * p.hit + u.completion_tokens * p.out) / 1e6; }, 0);\nconst old = $('Get cost row').all().map(r => r.json || {}).find(r => String(r.execution_id) === c.guide_run) || {};\nlet details = {}; try { details = JSON.parse(old.details || '{}'); } catch (e) { details = {}; }\nconst mins = v => Number.isFinite(Number(v)) && v !== null ? Number(v) : null;\n// Free the \"one guide at a time\" lock, but only when it still belongs to this guide\nconst lock = ($('Get settings').all().map(r => r.json || {}).find(r => r.key === 'run_lock') || {}).value || '';\nlet mine = false; try { mine = String(JSON.parse(lock).execution_id) === c.guide_run; } catch (e) { mine = false; }\nconst memory = Array.isArray(b.setup_memory) ? b.setup_memory.filter(m => m && typeof m === 'object' && m.setting).slice(0, 30).map(m => ({ setting: String(m.setting).slice(0, 300), result: String(m.result || '').slice(0, 300), page: String(m.page || '').slice(0, 200), checked: String(m.checked || '').slice(0, 10) })) : null;\nreturn [{ json: { guide_run: c.guide_run, lock_match: mine ? lock : 'not ours', memory_json: memory ? JSON.stringify(memory) : null,\n  has_cost_row: !!old.execution_id, screenshot_tokens: num(old.screenshot_tokens) + tokens, est_cost_usd: Math.round(((Number(old.est_cost_usd) || 0) + cost) * 100) / 100,\n  setup_minutes: mins(b.prep?.minutes), screenshot_run_minutes: mins(b.minutes),\n  total_minutes: old.run_at ? Math.round(((Number(old.total_minutes) || 0) + (Date.now() - Date.parse(old.run_at)) / 60000) * 10) / 10 : (Number(old.total_minutes) || 0),\n  details: JSON.stringify({ ...details, screenshots: usage, pictures: x.in_draft + ' of ' + x.total }) } }];\n"
+      }
+    },
+    {
+      "id": "5d9f0842-8feb-5575-9ebd-3e759d6b1540",
+      "name": "Free run lock",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "position": [
+        3960,
+        300
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "value": "YOUR_TABLE_GUIDE_PILOT_SETTINGS",
+          "mode": "id"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "value": ""
+          },
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {},
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "key",
+              "condition": "eq",
+              "keyValue": "run_lock"
+            },
+            {
+              "keyName": "value",
+              "condition": "eq",
+              "keyValue": "={{ $json.lock_match }}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "8c391781-d4aa-576c-a994-95d3be0acd77",
+      "name": "Add cost of pictures",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "position": [
+        4180,
+        300
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "value": "YOUR_TABLE_GUIDE_RUN_USAGE",
+          "mode": "id"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "screenshot_tokens": "={{ $('After the pictures').first().json.screenshot_tokens }}",
+            "est_cost_usd": "={{ $('After the pictures').first().json.est_cost_usd }}",
+            "setup_minutes": "={{ $('After the pictures').first().json.setup_minutes }}",
+            "screenshot_run_minutes": "={{ $('After the pictures').first().json.screenshot_run_minutes }}",
+            "total_minutes": "={{ $('After the pictures').first().json.total_minutes }}",
+            "details": "={{ $('After the pictures').first().json.details }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {},
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "execution_id",
+              "condition": "eq",
+              "keyValue": "={{ $('After the pictures').first().json.guide_run }}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "c0355f5e-b41f-5033-a59c-1708abfa1bfc",
+      "name": "Setup memory sent?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4400,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "f69dcb41",
+              "leftValue": "={{ !!$('After the pictures').first().json.memory_json }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "00f5da5f-14c1-5bbe-a935-b02414b81694",
+      "name": "Save setup memory",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "onError": "continueRegularOutput",
+      "position": [
+        4620,
+        220
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "upsert",
+        "dataTableId": {
+          "__rl": true,
+          "value": "YOUR_TABLE_GUIDE_SETUP_MEMORY",
+          "mode": "id"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "key": "memory",
+            "value": "={{ $('After the pictures').first().json.memory_json }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {},
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "key",
+              "condition": "eq",
+              "keyValue": "memory"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "f15276f9-6e1a-5f51-9385-a735b7988694",
+      "name": "Get panel map",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "position": [
+        4840,
+        300
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "YOUR_TABLE_PANEL_MAP",
+          "mode": "id"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": []
+        },
+        "returnAll": true
+      }
+    },
+    {
+      "id": "886a2eab-ebbc-566b-b9fc-a8bc61f0cc18",
+      "name": "New screens for the panel map",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "onError": "continueRegularOutput",
+      "position": [
+        5060,
+        300
+      ],
+      "parameters": {
+        "jsCode": "// Screens the walk-through visited that the panel map did not have yet. They go under each panel's newest map version; the menu\n// path is the closest known parent screen's path + the page's own title.\nif (!$('Check draft').first().json.first) return [];\nconst rows = $('Pictures from GitHub').first().json.body.new_screens;\nif (!Array.isArray(rows) || !rows.length) return [];\nconst existing = $('Get panel map').all().map(x => x.json).filter(e => e && e.path);\nconst latestOf = {}; for (const e of existing) { const p = String(e.panel || 'admin'), v = String(e.map_version || ''); if (v > (latestOf[p] || '')) latestOf[p] = v; }\nconst current = existing.filter(e => String(e.map_version || '') === latestOf[String(e.panel || 'admin')]);\nconst keyOf = p => String(p || '').split('?')[0].replace(/\\/+$/, '') || '/';\nconst have = new Set(current.map(e => keyOf(e.path)));\nconst out = [], seen = new Set();\nfor (const x of rows.filter(x => x && typeof x === 'object').slice(0, 20)) {\n  const panel = ['admin', 'merchant', 'theme', 'autozod'].includes(x.panel) ? x.panel : 'admin';\n  const path = String(x.path || '').slice(0, 200), key = keyOf(path);\n  if (!path.startsWith('/') || have.has(key) || seen.has(key) || !latestOf[panel]) continue;\n  seen.add(key);\n  const title = String(x.menu_path || '').split(' > ').pop().trim();\n  const parent = current.filter(e => String(e.panel || 'admin') === panel && keyOf(e.path) !== '/' && key.startsWith(keyOf(e.path) + '/') && !/ > (edit|view|open) an item/.test(String(e.menu_path)))\n    .sort((a, b) => keyOf(b.path).length - keyOf(a.path).length || String(a.menu_path).length - String(b.menu_path).length)[0];\n  const menu_path = parent && title ? String(parent.menu_path) + ' > ' + title : String(x.menu_path || '');\n  out.push({ json: { map_version: latestOf[panel], panel, menu_path: menu_path.slice(0, 300), path, opens: String(x.opens || '').slice(0, 200), contents: String(x.contents || '').slice(0, 1800) } });\n}\nreturn out;\n"
+      }
+    },
+    {
+      "id": "35a0d11f-bb5f-5b20-b4cf-512a5e0168d8",
+      "name": "Add new screens to panel map",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "onError": "continueRegularOutput",
+      "position": [
+        5280,
+        300
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "insert",
+        "dataTableId": {
+          "__rl": true,
+          "value": "YOUR_TABLE_PANEL_MAP",
+          "mode": "id"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "map_version": "={{ $json.map_version }}",
+            "panel": "={{ $json.panel }}",
+            "menu_path": "={{ $json.menu_path }}",
+            "path": "={{ $json.path }}",
+            "opens": "={{ $json.opens }}",
+            "contents": "={{ $json.contents }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Pictures from GitHub": {
+      "main": [
+        [
+          {
+            "node": "Get guide run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get guide run": {
+      "main": [
+        [
+          {
+            "node": "Check request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check request": {
+      "main": [
+        [
+          {
+            "node": "Request ok?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Request ok?": {
+      "main": [
+        [
+          {
+            "node": "Read draft",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read draft": {
+      "main": [
+        [
+          {
+            "node": "Look at draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Look at draft": {
+      "main": [
+        [
+          {
+            "node": "Upload a picture?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload a picture?": {
+      "main": [
+        [
+          {
+            "node": "Make picture file",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Finish the draft?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Make picture file": {
+      "main": [
+        [
+          {
+            "node": "Picture usable?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Picture usable?": {
+      "main": [
+        [
+          {
+            "node": "Upload picture",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload picture": {
+      "main": [
+        [
+          {
+            "node": "Check upload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check upload": {
+      "main": [
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Finish the draft?": {
+      "main": [
+        [
+          {
+            "node": "Put pictures in draft",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Put pictures in draft": {
+      "main": [
+        [
+          {
+            "node": "Anything to add?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything to add?": {
+      "main": [
+        [
+          {
+            "node": "Save draft",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Check draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save draft": {
+      "main": [
+        [
+          {
+            "node": "Read draft again",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read draft again": {
+      "main": [
+        [
+          {
+            "node": "Check draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check draft": {
+      "main": [
+        [
+          {
+            "node": "Respond: finished",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Finished?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Finished?": {
+      "main": [
+        [
+          {
+            "node": "Save guide run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save guide run": {
+      "main": [
+        [
+          {
+            "node": "Get settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get settings": {
+      "main": [
+        [
+          {
+            "node": "Write Slack message",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Get cost row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Slack message": {
+      "main": [
+        [
+          {
+            "node": "Post to Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get cost row": {
+      "main": [
+        [
+          {
+            "node": "After the pictures",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "After the pictures": {
+      "main": [
+        [
+          {
+            "node": "Free run lock",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Free run lock": {
+      "main": [
+        [
+          {
+            "node": "Add cost of pictures",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Add cost of pictures": {
+      "main": [
+        [
+          {
+            "node": "Setup memory sent?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Setup memory sent?": {
+      "main": [
+        [
+          {
+            "node": "Save setup memory",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Get panel map",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save setup memory": {
+      "main": [
+        [
+          {
+            "node": "Get panel map",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get panel map": {
+      "main": [
+        [
+          {
+            "node": "New screens for the panel map",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "New screens for the panel map": {
+      "main": [
+        [
+          {
+            "node": "Add new screens to panel map",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "saveExecutionProgress": false,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none",
+    "errorWorkflow": "YOUR_WORKFLOW_ID_ERROR_ALERTS",
+    "executionOrder": "v1"
+  }
+}

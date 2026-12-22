@@ -1,0 +1,451 @@
+{
+  "name": "Guide Builder — Watch a run",
+  "nodes": [
+    {
+      "id": "41918d78-9838-55b5-8b96-7dd2b96ef2a6",
+      "name": "About",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -300
+      ],
+      "parameters": {
+        "content": "## Guide Builder — Watch a run\nStarted by the Guide Builder with every guide. Looks at the guide's row in **guide_runs** every 30 minutes and stops when the guide is finished. If a run died without an error (an n8n crash sends none) or the pictures never arrived, #user-guide is told what is safe and what to do, and the \"one guide at a time\" lock is freed.",
+        "width": 760,
+        "height": 220
+      }
+    },
+    {
+      "id": "4dbe8bc2-c001-5434-ab6b-62bd50f4fe56",
+      "name": "Watch this guide",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "guide_run",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "6e3c1261-d622-5f46-b36d-b750c1fe23f7",
+      "name": "Wait 30 minutes",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": 30,
+        "unit": "minutes"
+      }
+    },
+    {
+      "id": "f7e002d9-6473-5ad0-8178-435c2cb13f48",
+      "name": "Get guide run",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "YOUR_TABLE_GUIDE_RUNS",
+          "mode": "id"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "execution_id",
+              "condition": "eq",
+              "keyValue": "={{ String($('Watch this guide').first().json.guide_run) }}"
+            }
+          ]
+        },
+        "returnAll": true
+      }
+    },
+    {
+      "id": "cd41f38b-d124-5a30-92be-fe10918aff11",
+      "name": "Finished or stuck?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Has this guide finished, is it still working, or did it stop without telling anyone (n8n crash, GitHub machine lost)?\nconst run = String($('Watch this guide').first().json.guide_run || '');\nconst row = $input.all().map(i => i.json || {}).find(r => r.execution_id && String(r.execution_id) === run);\nconst round = $runIndex + 1, STEP = 30;                       // one look every 30 minutes\nif (!run || !row) return [{ json: { next: 'end' } }];\nconst stage = String(row.stage || ''), quiet = (Date.now() - Date.parse(row.updated_at || row.started_at || 0)) / 60000;\nif (stage === 'done' || stage === 'failed' || stage === 'alerted') return [{ json: { next: 'end' } }];\n// Longest normal times: reading, exploring and writing under 110 min; from written to draft a few minutes; pictures under 125 min\nconst limit = { writing: 110, written: 20, pictures: 125 }[stage] ?? 110;\nif (quiet < limit) return [{ json: { next: round >= 12 ? 'end' : 'wait' } }];\nconst esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst name = row.title ? '*' + esc(row.title) + '*' : 'Guide run ' + esc(run);\nconst text = stage === 'pictures'\n  ? ':warning: ' + name + ': the guide is safe in the editor, but its pictures never arrived. <https://YOUR_HELP_CENTRE_HOST/editor?workspace=39&id=' + Number(row.article_id) + '|Open the draft>\\nIf the latest run on <https://github.com/YOUR_GITHUB_OWNER/YOUR_SHOTS_REPO/actions|GitHub> failed at \"send\", press \"Re-run failed jobs\" there: it sends the same pictures again, free.'\n  : stage === 'written'\n    ? ':warning: ' + name + ' was written, but the run stopped before the draft was saved. The text is kept (data table guide_runs, run ' + esc(run) + '), so it does not need to be paid for again.'\n    : ':warning: ' + name + ' stopped before the guide was written, and n8n sent no error. Please run /createguide again.';\nreturn [{ json: { next: 'alert', guide_run: run, stage, text } }];\n"
+      }
+    },
+    {
+      "id": "ffb72028-0166-5d18-a2dd-0eb84bdbc85e",
+      "name": "Look again later?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "6497c03b",
+              "leftValue": "={{ $json.next === 'wait' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "70428246-d2a7-53fe-8daf-56019117ca66",
+      "name": "Stuck?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1200,
+        100
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "fd27c61c",
+              "leftValue": "={{ $json.next === 'alert' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "4893387c-6844-5dbd-9b1a-42bc572e9be5",
+      "name": "Get settings",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "position": [
+        1440,
+        100
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "YOUR_TABLE_GUIDE_PILOT_SETTINGS",
+          "mode": "id"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": []
+        },
+        "returnAll": true
+      }
+    },
+    {
+      "id": "5dfb6a05-557e-5f44-b59f-a37cdeb2e81d",
+      "name": "Write alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1680,
+        100
+      ],
+      "parameters": {
+        "jsCode": "const a = $('Stuck?').first().json, rows = $input.all().map(r => r.json || {});\nconst url = (rows.find(r => r.key === 'slack_webhook_url') || {}).value;\nif (typeof url !== 'string' || !url.startsWith('https://hooks.slack.com/')) throw new Error('Slack address missing from the guide_pilot_settings data table');\nconst lock = (rows.find(r => r.key === 'run_lock') || {}).value || '';\nlet mine = false; try { mine = String(JSON.parse(lock).execution_id) === a.guide_run; } catch (e) { mine = false; }\nreturn [{ json: { url, guide_run: a.guide_run, lock_match: mine ? lock : 'not ours', payload: { text: a.text, unfurl_links: false, unfurl_media: false } } }];\n"
+      }
+    },
+    {
+      "id": "da1875af-20b3-5abe-a264-03278551abbe",
+      "name": "Post alert to Slack",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "position": [
+        1920,
+        100
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.url }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.payload) }}",
+        "options": {
+          "timeout": 15000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "79ee11a8-e6e4-59dd-835e-c08d3f75e7d6",
+      "name": "Free run lock",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "position": [
+        2160,
+        100
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "value": "YOUR_TABLE_GUIDE_PILOT_SETTINGS",
+          "mode": "id"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "value": ""
+          },
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {},
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "key",
+              "condition": "eq",
+              "keyValue": "run_lock"
+            },
+            {
+              "keyName": "value",
+              "condition": "eq",
+              "keyValue": "={{ $('Write alert').first().json.lock_match }}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "74854bc3-3808-5327-99d5-77e45bceb557",
+      "name": "Mark guide as alerted",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "onError": "continueRegularOutput",
+      "position": [
+        2400,
+        100
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "value": "YOUR_TABLE_GUIDE_RUNS",
+          "mode": "id"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "stage": "={{ $('Stuck?').first().json.stage === 'pictures' ? 'pictures_late' : 'alerted' }}",
+            "updated_at": "={{ new Date().toISOString() }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {},
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "execution_id",
+              "condition": "eq",
+              "keyValue": "={{ $('Write alert').first().json.guide_run }}"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Watch this guide": {
+      "main": [
+        [
+          {
+            "node": "Wait 30 minutes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 30 minutes": {
+      "main": [
+        [
+          {
+            "node": "Get guide run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get guide run": {
+      "main": [
+        [
+          {
+            "node": "Finished or stuck?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Finished or stuck?": {
+      "main": [
+        [
+          {
+            "node": "Look again later?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Look again later?": {
+      "main": [
+        [
+          {
+            "node": "Wait 30 minutes",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Stuck?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Stuck?": {
+      "main": [
+        [
+          {
+            "node": "Get settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get settings": {
+      "main": [
+        [
+          {
+            "node": "Write alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write alert": {
+      "main": [
+        [
+          {
+            "node": "Post alert to Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post alert to Slack": {
+      "main": [
+        [
+          {
+            "node": "Free run lock",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Free run lock": {
+      "main": [
+        [
+          {
+            "node": "Mark guide as alerted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none",
+    "errorWorkflow": "YOUR_WORKFLOW_ID_ERROR_ALERTS",
+    "executionOrder": "v1"
+  }
+}

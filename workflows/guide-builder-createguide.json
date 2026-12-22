@@ -104,7 +104,7 @@
         1136
       ],
       "parameters": {
-        "jsCode": "const expected = $('Prepare PR list').all();\nconst before = $('Get PR metadata before diff').all();\nconst diffs = $('Get full PR diffs').all();\nconst lists = $('Collect commit pages').all();\nconst after = $('Get PR metadata after diff').all();\nconst command = $('Parse Slack command').first().json;\n// Files that did not match the changed-file list were fetched again one by one (see \"Find files missing from diff\")\nlet rechecks = [], fileDiffs = [], fileContents = [];\ntry { rechecks = $('Find files missing from diff').all().filter(x => !x.json.none); } catch (_) { throw new Error('FAIL CLOSED: file comparison did not run'); }\nif (rechecks.length) {\n  try { fileDiffs = $('Get missing file diffs').all(); fileContents = $('Get missing file contents').all(); } catch (_) { throw new Error('FAIL CLOSED: re-fetch of mismatched files did not run'); }\n  if (fileDiffs.length !== rechecks.length || fileContents.length !== rechecks.length) throw new Error('FAIL CLOSED: re-fetch results do not line up with the files to re-check');\n}\nconst MAX_RECOVERED_CONTENT = 450000;\nfunction diffSections(text) {\n  const sections = [{ header: null, path: null, oldPath: null, lines: [] }];\n  const lines = text.split('\\n'); if (lines[lines.length - 1] === '') lines.pop();\n  for (const line of lines) {\n    if (line.startsWith('diff --git ')) { const m = /^diff --git \"?a\\/(.+?)\"? \"?b\\/(.+?)\"?$/.exec(line); sections.push({ header: line, path: m ? m[2] : null, oldPath: m ? m[1] : null, lines: [line] }); }\n    else sections[sections.length - 1].lines.push(line);\n  }\n  return sections;\n}\nconst joinSections = sections => sections.filter(s => s.lines.length).map(s => s.lines.join('\\n')).join('\\n') + '\\n';\nfunction counts(s) {\n  let added = 0, removed = 0, inHunk = false;\n  for (const l of s.lines) { if (l.startsWith('@@ ')) { inHunk = true; continue; } if (!inHunk) continue; if (l.startsWith('+')) added++; else if (l.startsWith('-')) removed++; }\n  return { added, removed };\n}\nconst bodyText = x => x && x.statusCode === 200 ? (typeof x.body === 'string' ? x.body : typeof x.data === 'string' ? x.data : null) : null;\nconst N = expected.length;\nif (!N || [before, diffs, lists, after].some(a => a.length !== N)) {\n  throw new Error('FAIL CLOSED: expected ' + N + ' PR inputs, metadata responses, diffs, file/commit lists and rechecks; got ' + [expected.length,before.length,diffs.length,lists.length,after.length].join('/'));\n}\n// Lock files and build output: listed for reviewers, contents not sent to the AI (they say nothing about how a feature works)\nconst GENERATED = /(^|\\/)(package-lock\\.json|npm-shrinkwrap\\.json|yarn\\.lock|pnpm-lock\\.yaml|composer\\.lock|Gemfile\\.lock|poetry\\.lock|Pipfile\\.lock|Cargo\\.lock|go\\.sum|bun\\.lockb)$|\\.min\\.(js|css)$|\\.(js|css)\\.map$|(^|\\/)(dist|vendor|node_modules|public\\/build)\\//i;\n// Not about the feature, so never sent to the AI (listed for reviewers): test snapshots, test mocks/data, and translation\n// files for languages other than English. Test files themselves are only left out for very large features (see below).\nconst NOISE = /\\.snap$|(^|\\/)(__snapshots__|__mocks__|__fixtures__|fixtures)\\/|(^|\\/)(locales?|lang|i18n|translations)\\/(?!en(?:[-_][A-Za-z]{2,4})?(?:\\/|\\.))[a-z]{2,3}(?:[-_][A-Za-z]{2,4})?(?:\\/|\\.(?:json|ya?ml|php|po|js|ts)$)/i;\nconst TEST_FILE = /(^|\\/)(tests?|__tests__|specs?)\\/|\\.(test|spec|cy|e2e)\\.[a-z0-9]+$|Test\\.php$|_test\\.(go|py)$|(^|\\/)test_[^\\/]+\\.py$/i;\nfunction bytes(s) {\n  let n = 0;\n  for (const ch of s) { const cp = ch.codePointAt(0); n += cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4; }\n  return n;\n}\nfunction status(x, label) {\n  if (!x || typeof x !== 'object' || !Number.isInteger(x.statusCode) || x.statusCode !== 200) throw new Error('FAIL CLOSED: ' + label + ' is not a complete HTTP 200 response');\n  const h = x.headers || {};\n  const hs = Object.fromEntries(Object.entries(h).map(([k,v]) => [String(k).toLowerCase(),v]));\n  if (hs['content-range'] || String(hs['x-truncated'] || '').toLowerCase() === 'true') throw new Error('FAIL CLOSED: partial/truncated response: ' + label);\n  return hs;\n}\nfunction metadata(x, label) {\n  status(x, label);\n  const m = typeof x.body === 'string' ? JSON.parse(x.body) : x.body;\n  if (!m || typeof m !== 'object' || Array.isArray(m)) throw new Error('FAIL CLOSED: missing PR metadata: ' + label);\n  return m;\n}\nfunction checkDiff(text, label) {\n  if (typeof text !== 'string' || !text || !text.endsWith('\\n') || !/^diff --git /m.test(text)) throw new Error('FAIL CLOSED: missing, non-unified, or unexpectedly terminated diff: ' + label);\n  if (text.includes('�')) throw new Error('FAIL CLOSED: undecodable or replacement character in diff: ' + label);\n  if (/^(?:\\.{3}\\s*)?(?:diff (?:is )?too large|diff (?:was )?truncated|the diff was truncated|truncated diff)(?:\\s*\\.{3})?\\s*$/im.test(text)) throw new Error('FAIL CLOSED: provider indicated truncated diff: ' + label);\n  const lines = text.split('\\n');\n  let oldLeft = 0, newLeft = 0, inside = false;\n  for (const line of lines) {\n    if (line.startsWith('@@ ')) {\n      if (inside && (oldLeft !== 0 || newLeft !== 0)) throw new Error('FAIL CLOSED: incomplete diff hunk: ' + label);\n      const m = /^@@ -(\\d+)(?:,(\\d+))? \\+(\\d+)(?:,(\\d+))? @@/.exec(line);\n      if (!m) throw new Error('FAIL CLOSED: unrecognized hunk header: ' + label);\n      oldLeft = m[2] === undefined ? 1 : Number(m[2]); newLeft = m[4] === undefined ? 1 : Number(m[4]); inside = true;\n      continue;\n    }\n    if (inside && oldLeft === 0 && newLeft === 0) inside = false;\n    if (!inside) continue;\n    if (line.startsWith('\\\\ No newline at end of file')) continue;\n    if (line.startsWith(' ')) { oldLeft--; newLeft--; }\n    else if (line.startsWith('-')) oldLeft--;\n    else if (line.startsWith('+')) newLeft--;\n    else throw new Error('FAIL CLOSED: invalid or missing diff hunk line: ' + label);\n    if (oldLeft < 0 || newLeft < 0) throw new Error('FAIL CLOSED: diff hunk count overflow: ' + label);\n  }\n  if (inside && (oldLeft !== 0 || newLeft !== 0)) throw new Error('FAIL CLOSED: incomplete final hunk: ' + label);\n}\nfunction headerPath(h) { const m = /^diff --git \"?a\\/(.+?)\"? \"?b\\/(.+?)\"?$/.exec(h); return m ? m[2] : null; }\nconst seen = new Set();\nconst evidence = expected.map((item, i) => {\n  const p = item.json;\n  if (p.index !== i || seen.has(p.repo + '#' + p.id)) throw new Error('FAIL CLOSED: duplicate or reordered PR input');\n  seen.add(p.repo + '#' + p.id);\n  for (const [label, arr] of [['metadata-before',before],['diff',diffs],['file/commit lists',lists],['metadata-after',after]]) {\n    const pair = arr[i].pairedItem;\n    if (pair && !Array.isArray(pair) && Number.isInteger(pair.item) && pair.item !== i) throw new Error('FAIL CLOSED: item pairing mismatch at ' + label + ' ' + p.prUrl);\n  }\n  const a = metadata(before[i].json, p.prUrl + ' before');\n  const b = metadata(after[i].json, p.prUrl + ' after');\n  const repo = p.workspace + '/' + p.repo;\n  if (Number(a.id) !== p.id || Number(b.id) !== p.id || a.destination?.repository?.full_name !== repo || b.destination?.repository?.full_name !== repo) throw new Error('FAIL CLOSED: PR identity/repository mismatch: ' + p.prUrl);\n  const ah = a.source?.commit?.hash, ad = a.destination?.commit?.hash;\n  if (!ah || !ad || ah !== b.source?.commit?.hash || ad !== b.destination?.commit?.hash || a.state !== b.state || a.updated_on !== b.updated_on) throw new Error('FAIL CLOSED: PR changed while fetching evidence: ' + p.prUrl);\n  const d = diffs[i].json;\n  const headers = status(d, p.prUrl + ' diff');\n  const diff = typeof d.body === 'string' ? d.body : typeof d.data === 'string' ? d.data : null;\n  const ct = String(headers['content-type'] || '').toLowerCase();\n  if (/text\\/html|application\\/json/.test(ct)) throw new Error('FAIL CLOSED: diff is HTML or JSON, not unified diff: ' + p.prUrl);\n  // Whole-diff sanity only; each file is checked separately below so one bad file can be re-fetched instead of stopping the run\n  if (typeof diff !== 'string' || !diff || !/^diff --git /m.test(diff)) throw new Error('FAIL CLOSED: missing or non-unified diff: ' + p.prUrl);\n  if (/^(?:\\.{3}\\s*)?(?:diff (?:is )?too large|diff (?:was )?truncated|the diff was truncated|truncated diff)(?:\\s*\\.{3})?\\s*$/im.test(diff)) throw new Error('FAIL CLOSED: provider indicated truncated diff: ' + p.prUrl);\n  const len = headers['content-length'];\n  if (len !== undefined && !headers['content-encoding'] && /^\\d+$/.test(String(len)) && Number(len) !== bytes(diff)) throw new Error('FAIL CLOSED: diff Content-Length mismatch: ' + p.prUrl);\n\n  const list = lists[i].json;\n  if (list.repo !== p.repo || list.id !== p.id || !Array.isArray(list.diffstat) || !Array.isArray(list.commits)) throw new Error('FAIL CLOSED: file/commit list mismatch: ' + p.prUrl);\n  // Files that were missing from the diff or had different line counts: use the re-fetched single-file diff if it\n  // matches the changed-file list; otherwise give the AI the whole file as it is after the PR; otherwise flag it for review.\n  const sections = diffSections(diff);\n  const fileChecks = [], recoveredFileContents = [], unretrievedFiles = [];\n  rechecks.forEach((r, k) => {\n    if (r.json.pr_index !== i) return;\n    const f = r.json, label = f.repo + '#' + f.id + ' ' + f.path;\n    const existing = sections.findIndex(s => s.header && (s.path === f.path || (f.old_path && s.oldPath === f.old_path)));\n    const fd = bodyText(fileDiffs[k].json);\n    let resolution = null;\n    if (fd && /^diff --git /m.test(fd)) {\n      try {\n        checkDiff(fd.endsWith('\\n') ? fd : fd + '\\n', label + ' (re-fetched)');\n        const got = diffSections(fd).find(s => s.header && (s.path === f.path || (f.old_path && s.oldPath === f.old_path)));\n        const c = got && counts(got);\n        if (got && c.added === f.lines_added && c.removed === f.lines_removed) {\n          if (existing >= 0) sections[existing] = got; else sections.push(got);\n          resolution = 'refetched_diff';\n        }\n      } catch (_) { /* fall through to the next option */ }\n    }\n    if (!resolution && f.fileContentUrl) {\n      const content = bodyText(fileContents[k].json);\n      if (typeof content === 'string' && !content.includes('�') && bytes(content) <= MAX_RECOVERED_CONTENT) {\n        recoveredFileContents.push({ path: f.path, status: f.status, lines_added: f.lines_added, lines_removed: f.lines_removed,\n          note: 'Complete file as it is after this PR. Its diff could not be retrieved (' + f.problem + '), so this shows the result, not exactly which lines changed.', content });\n        resolution = 'full_file_content';\n      }\n    }\n    if (!resolution) {\n      unretrievedFiles.push({ path: f.path, status: f.status, lines_added: f.lines_added, lines_removed: f.lines_removed, problem: f.problem });\n      resolution = 'not_retrievable';\n    }\n    fileChecks.push({ path: f.path, problem: f.problem, resolution, kept_original_diff_section: existing >= 0 && resolution !== 'refetched_diff' });\n  });\n  const finalDiff = fileChecks.some(c => c.resolution === 'refetched_diff') ? joinSections(sections) : diff;\n  const flagged = new Set(fileChecks.filter(c => c.resolution !== 'refetched_diff').map(c => c.path));\n  for (const s of diffSections(finalDiff)) {\n    if (!s.header) { if (s.lines.some(l => l.trim())) throw new Error('FAIL CLOSED: unexpected text before the first file in the diff of ' + p.prUrl); continue; }\n    if (!flagged.has(s.path)) checkDiff(s.lines.join('\\n') + '\\n', p.prUrl + ' ' + s.path);\n  }\n  const lines = finalDiff.split('\\n');\n\n  // Model-facing diff: identical except lock/build files and binary patches are replaced by a one-line marker\n  const excludedFiles = [], modelLines = [];\n  let skipping = false;\n  for (const line of lines) {\n    if (line.startsWith('diff --git ')) {\n      const path = headerPath(line) || line;\n      const stat = list.diffstat.find(f => f.path === path || f.old_path === path) || {};\n      const gen = GENERATED.test(path), noise = !gen && NOISE.test(path);\n      skipping = gen || noise;\n      modelLines.push(line);\n      if (skipping) {\n        const why = gen ? 'lock or build file' : /\\.snap$|__snapshots__/i.test(path) ? 'test snapshot' : /__mocks__|fixtures/i.test(path) ? 'test data' : 'translation into another language';\n        excludedFiles.push({ path, reason: why, lines_added: stat.lines_added ?? null, lines_removed: stat.lines_removed ?? null });\n        modelLines.push('[' + why.charAt(0).toUpperCase() + why.slice(1) + ': contents not sent to the AI (+' + (stat.lines_added ?? '?') + '/-' + (stat.lines_removed ?? '?') + ' lines). Listed for reviewers.]');\n      }\n      continue;\n    }\n    if (!skipping && line === 'GIT binary patch') {\n      skipping = true;\n      excludedFiles.push({ path: headerPath(modelLines.filter(l => l.startsWith('diff --git ')).pop() || '') , reason: 'binary file', lines_added: null, lines_removed: null });\n      modelLines.push('[Binary file: contents cannot be read as text]');\n      continue;\n    }\n    if (!skipping) modelLines.push(line);\n  }\n  const modelDiff = modelLines.join('\\n').replace(/\\n*$/, '\\n');\n\n  const limitations = [];\n  if (/^(?:Binary files .* differ|GIT binary patch)/m.test(diff)) limitations.push('The diff contains binary-file changes; binary content is not inspectable as ordinary source text.');\n  for (const f of recoveredFileContents) limitations.push('Diff unavailable for ' + f.path + '; the complete file after the PR was used instead. Review this file directly in Bitbucket.');\n  for (const f of unretrievedFiles) limitations.push('Changed file ' + f.path + ' could not be retrieved (' + f.problem + '). It is not covered by this draft; review it directly in Bitbucket.');\n  const meta = { title: a.title || '', description: a.description || '', state: a.state || null, author: a.author?.display_name || null,\n    source_branch: a.source?.branch?.name || null, destination_branch: a.destination?.branch?.name || null, created_on: a.created_on || null, updated_on: a.updated_on || null };\n  return { prUrl: p.prUrl, repo: p.repo, id: p.id, sourceCommit: ah, destinationCommit: ad,\n    metadata: meta, commits: list.commits, diffstat: list.diffstat, excludedFiles, fileChecks, recoveredFileContents, unretrievedFiles,\n    fullDiff: finalDiff, diffUtf8Bytes: bytes(finalDiff), modelDiff, modelDiffUtf8Bytes: bytes(modelDiff), limitations };\n});\n// Very large features: test files are also left out of what the AI reads. They add size, not customer-facing behaviour.\n// Smaller features keep them, because tests can show how a feature behaves. Every left-out file is listed for reviewers.\nconst TEST_TRIM_OVER = 600000;\nfunction stripTests(diff) {\n  const out = [], removed = []; let skip = false;\n  for (const line of diff.split('\\n')) {\n    if (line.startsWith('diff --git ')) { const p = headerPath(line) || line; skip = TEST_FILE.test(p); if (skip) { removed.push(p); out.push(line, '[Test file: not sent to the AI because this feature is very large. Listed for reviewers.]'); continue; } }\n    if (!skip) out.push(line);\n  }\n  return { diff: out.join('\\n').replace(/\\n*$/, '\\n'), removed };\n}\nif (evidence.reduce((n, e) => n + e.modelDiffUtf8Bytes, 0) > TEST_TRIM_OVER) {\n  for (const e of evidence) {\n    const r = stripTests(e.modelDiff);\n    if (!r.removed.length) continue;\n    for (const p of r.removed) { const st = e.diffstat.find(f => f.path === p || f.old_path === p) || {}; e.excludedFiles.push({ path: p, reason: 'test file (very large feature)', lines_added: st.lines_added ?? null, lines_removed: st.lines_removed ?? null }); }\n    e.modelDiff = r.diff; e.modelDiffUtf8Bytes = bytes(r.diff);\n  }\n}\n// The AI's copy is kept only when it differs from the full diff (usually it does not): it halves what this run holds in memory.\n// Readers use (modelDiff ?? fullDiff).\nfor (const e of evidence) if (e.modelDiff === e.fullDiff) e.modelDiff = null;\n// These summaries and links are style/structure examples only, never feature evidence.\nconst referenceGuides = [\n  { title: 'Add a merchant', url: 'https://YOUR_HELP_CENTRE_HOST/add-a-merchant', role: 'Style and structure only; not evidence for this feature', summary: 'Detailed configuration and management; explains choices using examples, callouts, images and FAQs.' },\n  { title: 'Chat App', url: 'https://YOUR_HELP_CENTRE_HOST/chat-app', role: 'Style and structure only; not evidence for this feature', summary: 'Feature- and role-oriented guide explaining benefits, enablement and journeys.' },\n  { title: 'Dispatch Flow Builder', url: 'https://YOUR_HELP_CENTRE_HOST/dispatch-flow-builder', role: 'Style and structure only; not evidence for this feature', summary: 'Settings reference explaining options with an illustrative time-based example.' },\n  { title: 'Discovery Page', url: 'https://YOUR_HELP_CENTRE_HOST/discovery-page', role: 'Style and structure only; not evidence for this feature', summary: 'Combines configuration and customer-facing results with examples and comparisons.' }\n];\nconst excludedCount = evidence.reduce((n, e) => n + e.excludedFiles.length, 0);\nconst checks = evidence.flatMap(e => e.fileChecks.map(c => ({ ...c, pr: e.repo + '#' + e.id })));\nconst fileNote = !checks.length ? 'Every changed file in Bitbucket\\'s list matched the diff exactly (file present, same added/removed line counts).'\n  : checks.length + ' changed file(s) did not match the diff at first and were re-checked: ' + checks.map(c => c.pr + ' ' + c.path + ' -> ' + ({ refetched_diff: 're-fetched, now matches', full_file_content: 'diff unavailable, complete file used', not_retrievable: 'could not be retrieved, needs human review' })[c.resolution]).join('; ') + '. Any file that is not fully covered must be listed in Reviewer checks.';\nreturn [{ json: { evidence, evidenceCount: N, fileChecks: checks,\n  feature_request: { context_hint: command.context_hint || '', requester: command.requester || '', requester_id: command.requester_id || '', channel_id: command.channel_id || '', response_url: command.response_url || '' },\n  browserObservations: [], referenceGuides, screenshotManifest: [],\n  evidenceNotes: [fileNote, 'Every diff hunk was counted line by line.',\n    excludedCount ? excludedCount + ' file(s) that do not describe the feature (lock or build files, binaries, test snapshots or data, other-language translations, and for very large features test files) were listed for reviewers but not sent to the AI.' : 'No files were left out.',\n    'The supplied guide descriptions and links are style references only, not evidence of this feature.',\n    'Code and PR evidence show proposed/implemented behavior, not proof of deployment.'] } }];\n"
+        "jsCode": "const expected = $('Prepare PR list').all();\nconst before = $('Get PR metadata before diff').all();\nconst diffs = $('Get full PR diffs').all();\nconst lists = $('Collect commit pages').all();\nconst after = $('Get PR metadata after diff').all();\nconst command = $('Parse Slack command').first().json;\n// Files that did not match the changed-file list were fetched again one by one (see \"Find files missing from diff\")\nlet rechecks = [], fileDiffs = [], fileContents = [];\ntry { rechecks = $('Find files missing from diff').all().filter(x => !x.json.none); } catch (_) { throw new Error('FAIL CLOSED: file comparison did not run'); }\nif (rechecks.length) {\n  try { fileDiffs = $('Get missing file diffs').all(); fileContents = $('Get missing file contents').all(); } catch (_) { throw new Error('FAIL CLOSED: re-fetch of mismatched files did not run'); }\n  if (fileDiffs.length !== rechecks.length || fileContents.length !== rechecks.length) throw new Error('FAIL CLOSED: re-fetch results do not line up with the files to re-check');\n}\nconst MAX_RECOVERED_CONTENT = 450000;\nfunction diffSections(text) {\n  const sections = [{ header: null, path: null, oldPath: null, lines: [] }];\n  const lines = text.split('\\n'); if (lines[lines.length - 1] === '') lines.pop();\n  for (const line of lines) {\n    if (line.startsWith('diff --git ')) { const m = /^diff --git \"?a\\/(.+?)\"? \"?b\\/(.+?)\"?$/.exec(line); sections.push({ header: line, path: m ? m[2] : null, oldPath: m ? m[1] : null, lines: [line] }); }\n    else sections[sections.length - 1].lines.push(line);\n  }\n  return sections;\n}\nconst joinSections = sections => sections.filter(s => s.lines.length).map(s => s.lines.join('\\n')).join('\\n') + '\\n';\nfunction counts(s) {\n  let added = 0, removed = 0, inHunk = false;\n  for (const l of s.lines) { if (l.startsWith('@@ ')) { inHunk = true; continue; } if (!inHunk) continue; if (l.startsWith('+')) added++; else if (l.startsWith('-')) removed++; }\n  return { added, removed };\n}\nconst bodyText = x => x && x.statusCode === 200 ? (typeof x.body === 'string' ? x.body : typeof x.data === 'string' ? x.data : null) : null;\nconst N = expected.length;\nif (!N || [before, diffs, lists, after].some(a => a.length !== N)) {\n  throw new Error('FAIL CLOSED: expected ' + N + ' PR inputs, metadata responses, diffs, file/commit lists and rechecks; got ' + [expected.length,before.length,diffs.length,lists.length,after.length].join('/'));\n}\n// Lock files and build output: listed for reviewers, contents not sent to the AI (they say nothing about how a feature works)\nconst GENERATED = /(^|\\/)(package-lock\\.json|npm-shrinkwrap\\.json|yarn\\.lock|pnpm-lock\\.yaml|composer\\.lock|Gemfile\\.lock|poetry\\.lock|Pipfile\\.lock|Cargo\\.lock|go\\.sum|bun\\.lockb)$|\\.min\\.(js|css)$|\\.(js|css)\\.map$|(^|\\/)(dist|vendor|node_modules|public\\/build)\\//i;\n// Not about the feature, so never sent to the AI (listed for reviewers): test snapshots, test mocks/data, and translation\n// files for languages other than English. Test files themselves are only left out for very large features (see below).\nconst NOISE = /\\.snap$|(^|\\/)(__snapshots__|__mocks__|__fixtures__|fixtures)\\/|(^|\\/)(locales?|lang|i18n|translations)\\/(?!en(?:[-_][A-Za-z]{2,4})?(?:\\/|\\.))[a-z]{2,3}(?:[-_][A-Za-z]{2,4})?(?:\\/|\\.(?:json|ya?ml|php|po|js|ts)$)/i;\nconst TEST_FILE = /(^|\\/)(tests?|__tests__|specs?)\\/|\\.(test|spec|cy|e2e)\\.[a-z0-9]+$|Test\\.php$|_test\\.(go|py)$|(^|\\/)test_[^\\/]+\\.py$/i;\nfunction bytes(s) {\n  let n = 0;\n  for (const ch of s) { const cp = ch.codePointAt(0); n += cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4; }\n  return n;\n}\nfunction status(x, label) {\n  if (!x || typeof x !== 'object' || !Number.isInteger(x.statusCode) || x.statusCode !== 200) throw new Error('FAIL CLOSED: ' + label + ' is not a complete HTTP 200 response');\n  const h = x.headers || {};\n  const hs = Object.fromEntries(Object.entries(h).map(([k,v]) => [String(k).toLowerCase(),v]));\n  if (hs['content-range'] || String(hs['x-truncated'] || '').toLowerCase() === 'true') throw new Error('FAIL CLOSED: partial/truncated response: ' + label);\n  return hs;\n}\nfunction metadata(x, label) {\n  status(x, label);\n  const m = typeof x.body === 'string' ? JSON.parse(x.body) : x.body;\n  if (!m || typeof m !== 'object' || Array.isArray(m)) throw new Error('FAIL CLOSED: missing PR metadata: ' + label);\n  return m;\n}\nfunction checkDiff(text, label) {\n  if (typeof text !== 'string' || !text || !text.endsWith('\\n') || !/^diff --git /m.test(text)) throw new Error('FAIL CLOSED: missing, non-unified, or unexpectedly terminated diff: ' + label);\n  if (text.includes('�')) throw new Error('FAIL CLOSED: undecodable or replacement character in diff: ' + label);\n  if (/^(?:\\.{3}\\s*)?(?:diff (?:is )?too large|diff (?:was )?truncated|the diff was truncated|truncated diff)(?:\\s*\\.{3})?\\s*$/im.test(text)) throw new Error('FAIL CLOSED: provider indicated truncated diff: ' + label);\n  const lines = text.split('\\n');\n  let oldLeft = 0, newLeft = 0, inside = false;\n  for (const line of lines) {\n    if (line.startsWith('@@ ')) {\n      if (inside && (oldLeft !== 0 || newLeft !== 0)) throw new Error('FAIL CLOSED: incomplete diff hunk: ' + label);\n      const m = /^@@ -(\\d+)(?:,(\\d+))? \\+(\\d+)(?:,(\\d+))? @@/.exec(line);\n      if (!m) throw new Error('FAIL CLOSED: unrecognized hunk header: ' + label);\n      oldLeft = m[2] === undefined ? 1 : Number(m[2]); newLeft = m[4] === undefined ? 1 : Number(m[4]); inside = true;\n      continue;\n    }\n    if (inside && oldLeft === 0 && newLeft === 0) inside = false;\n    if (!inside) continue;\n    if (line.startsWith('\\\\ No newline at end of file')) continue;\n    if (line.startsWith(' ')) { oldLeft--; newLeft--; }\n    else if (line.startsWith('-')) oldLeft--;\n    else if (line.startsWith('+')) newLeft--;\n    else throw new Error('FAIL CLOSED: invalid or missing diff hunk line: ' + label);\n    if (oldLeft < 0 || newLeft < 0) throw new Error('FAIL CLOSED: diff hunk count overflow: ' + label);\n  }\n  if (inside && (oldLeft !== 0 || newLeft !== 0)) throw new Error('FAIL CLOSED: incomplete final hunk: ' + label);\n}\nfunction headerPath(h) { const m = /^diff --git \"?a\\/(.+?)\"? \"?b\\/(.+?)\"?$/.exec(h); return m ? m[2] : null; }\nconst seen = new Set();\nconst evidence = expected.map((item, i) => {\n  const p = item.json;\n  if (p.index !== i || seen.has(p.repo + '#' + p.id)) throw new Error('FAIL CLOSED: duplicate or reordered PR input');\n  seen.add(p.repo + '#' + p.id);\n  for (const [label, arr] of [['metadata-before',before],['diff',diffs],['file/commit lists',lists],['metadata-after',after]]) {\n    const pair = arr[i].pairedItem;\n    if (pair && !Array.isArray(pair) && Number.isInteger(pair.item) && pair.item !== i) throw new Error('FAIL CLOSED: item pairing mismatch at ' + label + ' ' + p.prUrl);\n  }\n  const a = metadata(before[i].json, p.prUrl + ' before');\n  const b = metadata(after[i].json, p.prUrl + ' after');\n  const repo = p.workspace + '/' + p.repo;\n  if (Number(a.id) !== p.id || Number(b.id) !== p.id || a.destination?.repository?.full_name !== repo || b.destination?.repository?.full_name !== repo) throw new Error('FAIL CLOSED: PR identity/repository mismatch: ' + p.prUrl);\n  const ah = a.source?.commit?.hash, ad = a.destination?.commit?.hash;\n  if (!ah || !ad || ah !== b.source?.commit?.hash || ad !== b.destination?.commit?.hash || a.state !== b.state || a.updated_on !== b.updated_on) throw new Error('FAIL CLOSED: PR changed while fetching evidence: ' + p.prUrl);\n  const d = diffs[i].json;\n  const headers = status(d, p.prUrl + ' diff');\n  const diff = typeof d.body === 'string' ? d.body : typeof d.data === 'string' ? d.data : null;\n  const ct = String(headers['content-type'] || '').toLowerCase();\n  if (/text\\/html|application\\/json/.test(ct)) throw new Error('FAIL CLOSED: diff is HTML or JSON, not unified diff: ' + p.prUrl);\n  // Whole-diff sanity only; each file is checked separately below so one bad file can be re-fetched instead of stopping the run\n  if (typeof diff !== 'string' || !diff || !/^diff --git /m.test(diff)) throw new Error('FAIL CLOSED: missing or non-unified diff: ' + p.prUrl);\n  if (/^(?:\\.{3}\\s*)?(?:diff (?:is )?too large|diff (?:was )?truncated|the diff was truncated|truncated diff)(?:\\s*\\.{3})?\\s*$/im.test(diff)) throw new Error('FAIL CLOSED: provider indicated truncated diff: ' + p.prUrl);\n  const len = headers['content-length'];\n  if (len !== undefined && !headers['content-encoding'] && /^\\d+$/.test(String(len)) && Number(len) !== bytes(diff)) throw new Error('FAIL CLOSED: diff Content-Length mismatch: ' + p.prUrl);\n\n  const list = lists[i].json;\n  if (list.repo !== p.repo || list.id !== p.id || !Array.isArray(list.diffstat) || !Array.isArray(list.commits)) throw new Error('FAIL CLOSED: file/commit list mismatch: ' + p.prUrl);\n  // Files that were missing from the diff or had different line counts: use the re-fetched single-file diff if it\n  // matches the changed-file list; otherwise give the AI the whole file as it is after the PR; otherwise flag it for review.\n  const sections = diffSections(diff);\n  const fileChecks = [], recoveredFileContents = [], unretrievedFiles = [];\n  rechecks.forEach((r, k) => {\n    if (r.json.pr_index !== i) return;\n    const f = r.json, label = f.repo + '#' + f.id + ' ' + f.path;\n    const existing = sections.findIndex(s => s.header && (s.path === f.path || (f.old_path && s.oldPath === f.old_path)));\n    const fd = bodyText(fileDiffs[k].json);\n    let resolution = null;\n    if (fd && /^diff --git /m.test(fd)) {\n      try {\n        checkDiff(fd.endsWith('\\n') ? fd : fd + '\\n', label + ' (re-fetched)');\n        const got = diffSections(fd).find(s => s.header && (s.path === f.path || (f.old_path && s.oldPath === f.old_path)));\n        const c = got && counts(got);\n        if (got && c.added === f.lines_added && c.removed === f.lines_removed) {\n          if (existing >= 0) sections[existing] = got; else sections.push(got);\n          resolution = 'refetched_diff';\n        }\n      } catch (_) { /* fall through to the next option */ }\n    }\n    if (!resolution && f.fileContentUrl) {\n      const content = bodyText(fileContents[k].json);\n      if (typeof content === 'string' && !content.includes('�') && bytes(content) <= MAX_RECOVERED_CONTENT) {\n        recoveredFileContents.push({ path: f.path, status: f.status, lines_added: f.lines_added, lines_removed: f.lines_removed,\n          note: 'Complete file as it is after this PR. Its diff could not be retrieved (' + f.problem + '), so this shows the result, not exactly which lines changed.', content });\n        resolution = 'full_file_content';\n      }\n    }\n    if (!resolution) {\n      unretrievedFiles.push({ path: f.path, status: f.status, lines_added: f.lines_added, lines_removed: f.lines_removed, problem: f.problem });\n      resolution = 'not_retrievable';\n    }\n    fileChecks.push({ path: f.path, problem: f.problem, resolution, kept_original_diff_section: existing >= 0 && resolution !== 'refetched_diff' });\n  });\n  const finalDiff = fileChecks.some(c => c.resolution === 'refetched_diff') ? joinSections(sections) : diff;\n  const flagged = new Set(fileChecks.filter(c => c.resolution !== 'refetched_diff').map(c => c.path));\n  for (const s of diffSections(finalDiff)) {\n    if (!s.header) { if (s.lines.some(l => l.trim())) throw new Error('FAIL CLOSED: unexpected text before the first file in the diff of ' + p.prUrl); continue; }\n    if (!flagged.has(s.path)) checkDiff(s.lines.join('\\n') + '\\n', p.prUrl + ' ' + s.path);\n  }\n  const lines = finalDiff.split('\\n');\n\n  // Model-facing diff: identical except lock/build files and binary patches are replaced by a one-line marker\n  const excludedFiles = [], modelLines = [];\n  let skipping = false;\n  for (const line of lines) {\n    if (line.startsWith('diff --git ')) {\n      const path = headerPath(line) || line;\n      const stat = list.diffstat.find(f => f.path === path || f.old_path === path) || {};\n      const gen = GENERATED.test(path), noise = !gen && NOISE.test(path);\n      skipping = gen || noise;\n      modelLines.push(line);\n      if (skipping) {\n        const why = gen ? 'lock or build file' : /\\.snap$|__snapshots__/i.test(path) ? 'test snapshot' : /__mocks__|fixtures/i.test(path) ? 'test data' : 'translation into another language';\n        excludedFiles.push({ path, reason: why, lines_added: stat.lines_added ?? null, lines_removed: stat.lines_removed ?? null });\n        modelLines.push('[' + why.charAt(0).toUpperCase() + why.slice(1) + ': contents not sent to the AI (+' + (stat.lines_added ?? '?') + '/-' + (stat.lines_removed ?? '?') + ' lines). Listed for reviewers.]');\n      }\n      continue;\n    }\n    if (!skipping && line === 'GIT binary patch') {\n      skipping = true;\n      excludedFiles.push({ path: headerPath(modelLines.filter(l => l.startsWith('diff --git ')).pop() || '') , reason: 'binary file', lines_added: null, lines_removed: null });\n      modelLines.push('[Binary file: contents cannot be read as text]');\n      continue;\n    }\n    if (!skipping) modelLines.push(line);\n  }\n  const modelDiff = modelLines.join('\\n').replace(/\\n*$/, '\\n');\n\n  const limitations = [];\n  if (/^(?:Binary files .* differ|GIT binary patch)/m.test(diff)) limitations.push('The diff contains binary-file changes; binary content is not inspectable as ordinary source text.');\n  for (const f of recoveredFileContents) limitations.push('Diff unavailable for ' + f.path + '; the complete file after the PR was used instead. Review this file directly in Bitbucket.');\n  for (const f of unretrievedFiles) limitations.push('Changed file ' + f.path + ' could not be retrieved (' + f.problem + '). It is not covered by this draft; review it directly in Bitbucket.');\n  const meta = { title: a.title || '', description: a.description || '', state: a.state || null, author: a.author?.display_name || null,\n    source_branch: a.source?.branch?.name || null, destination_branch: a.destination?.branch?.name || null, created_on: a.created_on || null, updated_on: a.updated_on || null };\n  return { prUrl: p.prUrl, repo: p.repo, id: p.id, sourceCommit: ah, destinationCommit: ad,\n    metadata: meta, commits: list.commits, diffstat: list.diffstat, excludedFiles, fileChecks, recoveredFileContents, unretrievedFiles,\n    fullDiff: finalDiff, diffUtf8Bytes: bytes(finalDiff), modelDiff, modelDiffUtf8Bytes: bytes(modelDiff), limitations };\n});\n// Very large features: test files are also left out of what the AI reads. They add size, not customer-facing behaviour.\n// Smaller features keep them, because tests can show how a feature behaves. Every left-out file is listed for reviewers.\nconst TEST_TRIM_OVER = 600000;\nfunction stripTests(diff) {\n  const out = [], removed = []; let skip = false;\n  for (const line of diff.split('\\n')) {\n    if (line.startsWith('diff --git ')) { const p = headerPath(line) || line; skip = TEST_FILE.test(p); if (skip) { removed.push(p); out.push(line, '[Test file: not sent to the AI because this feature is very large. Listed for reviewers.]'); continue; } }\n    if (!skip) out.push(line);\n  }\n  return { diff: out.join('\\n').replace(/\\n*$/, '\\n'), removed };\n}\nif (evidence.reduce((n, e) => n + e.modelDiffUtf8Bytes, 0) > TEST_TRIM_OVER) {\n  for (const e of evidence) {\n    const r = stripTests(e.modelDiff);\n    if (!r.removed.length) continue;\n    for (const p of r.removed) { const st = e.diffstat.find(f => f.path === p || f.old_path === p) || {}; e.excludedFiles.push({ path: p, reason: 'test file (very large feature)', lines_added: st.lines_added ?? null, lines_removed: st.lines_removed ?? null }); }\n    e.modelDiff = r.diff; e.modelDiffUtf8Bytes = bytes(r.diff);\n  }\n}\n// The AI's copy is kept only when it differs from the full diff (usually it does not): it halves what this run holds in memory.\n// Readers use (modelDiff ?? fullDiff).\n// Files the AI never reads (other languages, lock files, snapshots) are dropped from the kept copy too: in a big feature they\n// were most of the data this run carries around, and a run that is too big cannot be resumed by n8n.\nfor (const e of evidence) { e.fullDiff = e.modelDiff; e.modelDiff = null; }\n// These summaries and links are style/structure examples only, never feature evidence.\nconst referenceGuides = [\n  { title: 'Add a merchant', url: 'https://YOUR_HELP_CENTRE_HOST/add-a-merchant', role: 'Style and structure only; not evidence for this feature', summary: 'Detailed configuration and management; explains choices using examples, callouts, images and FAQs.' },\n  { title: 'Chat App', url: 'https://YOUR_HELP_CENTRE_HOST/chat-app', role: 'Style and structure only; not evidence for this feature', summary: 'Feature- and role-oriented guide explaining benefits, enablement and journeys.' },\n  { title: 'Dispatch Flow Builder', url: 'https://YOUR_HELP_CENTRE_HOST/dispatch-flow-builder', role: 'Style and structure only; not evidence for this feature', summary: 'Settings reference explaining options with an illustrative time-based example.' },\n  { title: 'Discovery Page', url: 'https://YOUR_HELP_CENTRE_HOST/discovery-page', role: 'Style and structure only; not evidence for this feature', summary: 'Combines configuration and customer-facing results with examples and comparisons.' }\n];\nconst excludedCount = evidence.reduce((n, e) => n + e.excludedFiles.length, 0);\nconst checks = evidence.flatMap(e => e.fileChecks.map(c => ({ ...c, pr: e.repo + '#' + e.id })));\nconst fileNote = !checks.length ? 'Every changed file in Bitbucket\\'s list matched the diff exactly (file present, same added/removed line counts).'\n  : checks.length + ' changed file(s) did not match the diff at first and were re-checked: ' + checks.map(c => c.pr + ' ' + c.path + ' -> ' + ({ refetched_diff: 're-fetched, now matches', full_file_content: 'diff unavailable, complete file used', not_retrievable: 'could not be retrieved, needs human review' })[c.resolution]).join('; ') + '. Any file that is not fully covered must be listed in Reviewer checks.';\nreturn [{ json: { evidence, evidenceCount: N, fileChecks: checks,\n  feature_request: { context_hint: command.context_hint || '', requester: command.requester || '', requester_id: command.requester_id || '', channel_id: command.channel_id || '', response_url: command.response_url || '' },\n  browserObservations: [], referenceGuides, screenshotManifest: [],\n  evidenceNotes: [fileNote, 'Every diff hunk was counted line by line.',\n    excludedCount ? excludedCount + ' file(s) that do not describe the feature (lock or build files, binaries, test snapshots or data, other-language translations, and for very large features test files) were listed for reviewers but not sent to the AI.' : 'No files were left out.',\n    'The supplied guide descriptions and links are style references only, not evidence of this feature.',\n    'Code and PR evidence show proposed/implemented behavior, not proof of deployment.'] } }];\n"
       }
     },
     {
@@ -214,7 +214,7 @@
         1024
       ],
       "parameters": {
-        "jsCode": "// Checks the guide is safe to put in the editor and lines up every \"Screenshot needed\" line with its capture result.\nconst ins = $input.all();\nconst obj = x => x !== null && typeof x === 'object' && !Array.isArray(x);\nconst str = x => typeof x === 'string' && !!x.trim();\nfunction fail(m) { throw new Error('EDITOR INPUT: ' + m); }\nif (ins.length !== 1 || !obj(ins[0]?.json)) fail('one screenshot result required');\nconst m = ins[0].json, w = $('Parse fact-check and finalize review').first().json, plan = $('SS build feature plan').first().json.screenshot_plan;\nif (!str(w.reader_facing_markdown) || !str(w.reviewer_checks_markdown) || !obj(w.fact_check) || !Array.isArray(w.source_prs) || !w.source_prs.length) fail('writing or review contract invalid');\nif (!obj(plan) || !Array.isArray(plan.placeholders) || !Array.isArray(m.screenshots)) fail('screenshot plan or result invalid');\nconst md = w.reader_facing_markdown.replace(/\\r\\n/g, '\\n');\nif (/[\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f]/.test(md)) fail('control characters in guide');\nconst lines = md.split('\\n'), h1 = /^# ([^\\n]+)$/.exec(lines[0] || '');\nif (!h1 || (md.match(/^# /gm) || []).length !== 1 || !lines.slice(1).join('\\n').trim()) fail('one title and body required');\nconst title = h1[1].trim();\nif (!title || title.length > 150 || /[\\[\\]`*_<>\\\\{}]|https?:|\\bwww\\./i.test(title)) fail('title must be plain reader-facing text');\n// Bounded syntax quarantine: stop rather than publish review material, source code or source links into the editor\nlet scan = md;\nfor (let n = 0; n < 2; n++) scan = scan.replace(/%([0-9a-f]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16)));\nscan = scan.replace(/\\\\([\\x21-\\x7e])/g, '$1');\nif (/^\\s{0,3}#{1,6}\\s+(?:review(?:er)?(?:\\s+(?:checks|notes|material))?|internal\\s+(?:notes|review)|source\\s+(?:prs?|evidence)|(?:(?:independent|complete)\\s+)?fact[- ]?check(?:er)?(?:\\s+(?:record|review|findings))?)\\s*:?\\s*$/im.test(scan) || /^\\s*(?:diff --git |@@ -\\d|(?:\\+\\+\\+|---) [ab]\\/)/m.test(scan) || /\\b(?:bitbucket\\.org|github\\.com|gitlab\\.com)\\/[^\\s)]+\\/(?:pull-requests|pull|merge_requests)\\/\\d+/i.test(scan)) fail('guide contains disallowed evidence or review syntax');\nfor (const url of w.source_prs) if (scan.toLowerCase().includes(url.toLowerCase())) fail('guide contains a source PR reference');\nif (w.reviewer_checks_markdown.trim().length >= 16 && md.includes(w.reviewer_checks_markdown.trim())) fail('guide contains the private review record');\nfor (const ev of ($('Aggregate full evidence').first().json.evidence || [])) if (typeof ev?.fullDiff === 'string') {\n  // a long copied stretch counts as code only when it spans lines or has code punctuation; a UI sentence the guide quotes is fine\n  for (let at = 0; at + 128 <= ev.fullDiff.length; at += 64) { const w = ev.fullDiff.slice(at, at + 128); if ((w.includes('\\n') || /[{};=<>]|=>|\\(\\)/.test(w)) && md.includes(w)) fail('guide contains a long source-diff excerpt'); }\n}\n// Allowed links: help-centre guides (optionally to a #section), and any link already in the published guide being updated\nlet LIVE_LINKS = new Set();\ntry { if ($('Prepare live guide').isExecuted) for (const m of String($('Prepare live guide').first().json.marked_markdown || '').replace(/\\]\\((\\/[A-Za-z0-9][^)\\s]*)\\)/g, '](https://YOUR_HELP_CENTRE_HOST$1)').matchAll(/\\]\\(([^)\\s]+)\\)/g)) LIVE_LINKS.add(m[1]); } catch (e) { LIVE_LINKS = new Set(); }\nconst linkRest = scan.replace(/\\[([^\\]\\n]+)\\]\\(([^)\\s]+)\\)/g, (whole, label, url) => (/^https:\\/\\/help\\.hyperzod\\.com\\/[A-Za-z0-9/_-]*(?:#[A-Za-z0-9_-]+)?$/.test(url) || LIVE_LINKS.has(url)) ? label : whole);\nif (/https?:\\/\\/|\\bwww\\.|\\]\\s*\\(|\\]\\s*\\[|^\\s*\\[[^\\]]+\\]:|<\\s*\\/?\\s*(?:a|img)\\b|!\\[/im.test(linkRest)) fail('unsupported or unapproved link or image syntax');\n// Slug: readable title + date + content hash, so reruns never collide with an earlier draft\nfunction hash(s) { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(16).padStart(8, '0'); }\nconst base = title.toLowerCase().normalize('NFKD').replace(/[^a-z0-9\\s-]/g, '').trim().replace(/[\\s-]+/g, '-').replace(/^-|-$/g, '').slice(0, 70).replace(/-$/, '') || 'guide';\nconst slug = base + '-draft-' + new Date().toISOString().slice(0, 10).replace(/-/g, '') + '-' + hash(md).slice(0, 6);\n// One entry per \"Screenshot needed\" line; the first 20 went to the screenshot run (pw:<id> = PNG sent back by the run)\nconst safe = u => typeof u === 'string' && /^pw:shot_\\d{1,2}$/.test(u);\nconst shots = plan.placeholders.map((p, i) => {\n  const r = m.screenshots.find(x => x && x.target === p.id);\n  const url = r && r.captured === true && safe(r.attachment_url) ? r.attachment_url : null;\n  const reason = url ? '' : plan.skipped_over_limit.includes(p.id) ? 'Over the 20-screenshot limit' : (r && r.note) || m.reason || 'Not captured';\n  if (lines[p.line] === undefined || !/📸/.test(lines[p.line])) fail('screenshot line moved');\n  return { index: i + 1, target: p.id, line: p.line, description: p.description, url, reason };\n});\nreturn [{ json: { writing: w, title, slug, screenshot_task_id: m.screenshot_task_id || null, screenshot_reason: m.reason || null, shots }, pairedItem: { item: 0 } }];\n"
+        "jsCode": "// Checks the guide is safe to put in the editor and lines up every \"Screenshot needed\" line with its capture result.\n// Anything that must not go in a customer guide is taken out and named in the reviewer notes: a finished guide is never thrown away.\nconst ins = $input.all();\nconst obj = x => x !== null && typeof x === 'object' && !Array.isArray(x);\nconst str = x => typeof x === 'string' && !!x.trim();\nfunction fail(m) { throw new Error('EDITOR INPUT: ' + m); }\nif (ins.length !== 1 || !obj(ins[0]?.json)) fail('one screenshot result required');\nconst m = ins[0].json; let w = $('Parse fact-check and finalize review').first().json, plan = $('SS build feature plan').first().json.screenshot_plan;\nif (!str(w.reader_facing_markdown) || !str(w.reviewer_checks_markdown) || !obj(w.fact_check) || !Array.isArray(w.source_prs) || !w.source_prs.length) fail('writing or review contract invalid');\nif (!obj(plan) || !Array.isArray(plan.placeholders) || !Array.isArray(m.screenshots)) fail('screenshot plan or result invalid');\nlet md = w.reader_facing_markdown.replace(/\\r\\n/g, '\\n');\nconst taken = [];\nconst plain = s => String(s).replace(/\\s+/g, ' ').trim().slice(0, 120);\nmd = md.replace(/[\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f]/g, '');\n// Exactly one title, on the first line. Lines are only changed or emptied, never removed: screenshot lines are found by number.\nlet lines = md.split('\\n');\nif (!lines.some((l, i) => i && l.trim())) fail('the guide is empty');\nif (!/^# \\S/.test(lines[0] || '')) {\n  const at = lines.findIndex(l => /^# \\S/.test(l));\n  if (at < 0 && lines[0].trim()) fail('the guide has no title');\n  lines[0] = at < 0 ? '# Guide' : lines[at]; if (at > 0) lines[at] = '';\n}\nlines = lines.map((l, i) => i && /^# /.test(l) ? '#' + l : l);\nconst title = (lines[0].slice(2).replace(/\\[([^\\]]*)\\]\\([^)]*\\)/g, '$1').replace(/https?:\\S*|\\bwww\\.\\S*/gi, '').replace(/[\\[\\]`*_<>\\\\{}]/g, '').replace(/\\s+/g, ' ').trim().slice(0, 150).trim()) || 'Guide';\nlines[0] = '# ' + title;\n// Allowed links: help-centre guides (optionally to a #section), and any link already in the published guide being updated\nlet LIVE_LINKS = new Set();\ntry { if ($('Prepare live guide').isExecuted) for (const m of String($('Prepare live guide').first().json.marked_markdown || '').replace(/\\]\\((\\/[A-Za-z0-9][^)\\s]*)\\)/g, '](https://YOUR_HELP_CENTRE_HOST$1)').matchAll(/\\]\\(([^)\\s]+)\\)/g)) LIVE_LINKS.add(m[1]); } catch (e) { LIVE_LINKS = new Set(); }\nconst okLink = url => /^https:\\/\\/help\\.hyperzod\\.com\\/[A-Za-z0-9/_-]*(?:#[A-Za-z0-9_-]+)?$/.test(url) || LIVE_LINKS.has(url);\nconst decode = s => { let x = s; for (let n = 0; n < 2; n++) x = x.replace(/%([0-9a-f]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16))); return x.replace(/\\\\([\\x21-\\x7e])/g, '$1'); };\nconst REVIEW = /^\\s{0,3}#{1,6}\\s+(?:review(?:er)?(?:\\s+(?:checks|notes|material))?|internal\\s+(?:notes|review)|source\\s+(?:prs?|evidence)|(?:(?:independent|complete)\\s+)?fact[- ]?check(?:er)?(?:\\s+(?:record|review|findings))?)\\s*:?\\s*$/i;\nconst CODE_LINE = /^\\s*(?:diff --git |@@ -\\d|(?:\\+\\+\\+|---) [ab]\\/)/;\nconst PR_LINK = /\\b(?:bitbucket\\.org|github\\.com|gitlab\\.com)\\/[^\\s)]+\\/(?:pull-requests|pull|merge_requests)\\/\\d+/i;\nconst BAD_LINK = /https?:\\/\\/|\\bwww\\.|\\]\\s*\\(|\\]\\s*\\[|^\\s*\\[[^\\]]+\\]:|<\\s*\\/?\\s*(?:a|img)\\b|!\\[/i;\nconst planned = new Set(plan.placeholders.map(p => p.line));\nlet inReview = 0;\nlines = lines.map((l, i) => {\n  if (!i || !l.trim()) return l;\n  const h = /^(#{1,6})\\s/.exec(l), d = decode(l);\n  // A reviewer section that slipped into the guide goes out whole, up to the next heading of the same or a higher level\n  if (inReview && h && h[1].length <= inReview) inReview = 0;\n  if (h && REVIEW.test(d)) { inReview = h[1].length; taken.push('a reviewer section: ' + plain(d)); return ''; }\n  if (inReview) { if (planned.has(i)) return l; return ''; }\n  if (CODE_LINE.test(d) || PR_LINK.test(d) || w.source_prs.some(u => d.toLowerCase().includes(u.toLowerCase()))) { if (planned.has(i)) return l; taken.push('a line with code or a pull-request link'); return ''; }\n  // Links that are not help-centre guides: the words stay, the link goes\n  let x = l.replace(/!\\[([^\\]\\n]*)\\]\\([^)\\n]*\\)/g, (_, t) => { taken.push('a picture link: ' + plain(t)); return t; })\n    .replace(/\\[([^\\]\\n]+)\\]\\(([^)\\n]*)\\)/g, (all, t, url) => okLink(url.trim()) ? all : (taken.push('a link on \"' + plain(t) + '\"'), t));\n  const rest = s => decode(s).replace(/\\[([^\\]\\n]+)\\]\\(([^)\\s]+)\\)/g, (all, t, url) => okLink(url) ? t : all);\n  if (BAD_LINK.test(rest(x))) {\n    x = x.split(/(\\[[^\\]\\n]+\\]\\([^)\\s]+\\))/).map(part => /^\\[[^\\]\\n]+\\]\\([^)\\s]+\\)$/.test(part) ? part\n      : part.replace(/<\\/?\\s*(?:a|img)\\b[^>]*>/gi, '').replace(/\\bhttps?:\\/\\/[^\\s)>\\]]+|\\bwww\\.[^\\s)>\\]]+/gi, '').replace(/\\]\\s*\\[/g, '] ')).join('');\n    taken.push('a web address in \"' + plain(l).slice(0, 60) + '\"');\n    if (BAD_LINK.test(rest(x)) && !planned.has(i)) { x = ''; }\n  }\n  return x;\n});\nmd = lines.join('\\n');\nif (w.reviewer_checks_markdown.trim().length >= 16 && md.includes(w.reviewer_checks_markdown.trim())) { const r = w.reviewer_checks_markdown.trim(); md = md.replace(r, r.replace(/[^\\n]/g, '')); taken.push('the reviewer checks'); }\n// A long stretch copied from the code (several lines, or with code punctuation) is taken out line by line; a quoted UI sentence is fine\nconst copied = new Set();\nfor (const ev of ($('Aggregate full evidence').first().json.evidence || [])) if (typeof ev?.fullDiff === 'string') {\n  for (let at = 0; at + 128 <= ev.fullDiff.length; at += 64) { const s = ev.fullDiff.slice(at, at + 128); if ((s.includes('\\n') || /[{};=<>]|=>|\\(\\)/.test(s)) && md.includes(s)) { const from = md.indexOf(s), a = md.slice(0, from).split('\\n').length - 1; for (let k = 0; k <= s.split('\\n').length - 1; k++) copied.add(a + k); } }\n}\nif (copied.size) { lines = md.split('\\n').map((l, i) => i && copied.has(i) && !planned.has(i) ? '' : l); md = lines.join('\\n'); taken.push('a copied piece of code'); }\nlines = md.split('\\n');\nif (!lines.slice(1).join('\\n').trim()) fail('nothing was left of the guide');\nw = { ...w, reader_facing_markdown: md, reviewer_checks_markdown: w.reviewer_checks_markdown + (taken.length ? '\\n\\n### Taken out before saving\\n\\n' + [...new Set(taken)].slice(0, 12).map(t => '- Taken out: ' + t.replace(/https?:\\/\\/\\S+/g, '(web address)').replace(/[<>|`*_\\[\\]]/g, '')).join('\\n') + '\\n' : '') };\n// Slug: readable title + date + content hash, so reruns never collide with an earlier draft\nfunction hash(s) { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(16).padStart(8, '0'); }\nconst base = title.toLowerCase().normalize('NFKD').replace(/[^a-z0-9\\s-]/g, '').trim().replace(/[\\s-]+/g, '-').replace(/^-|-$/g, '').slice(0, 70).replace(/-$/, '') || 'guide';\nconst slug = base + '-draft-' + new Date().toISOString().slice(0, 10).replace(/-/g, '') + '-' + hash(md).slice(0, 6);\n// One entry per \"Screenshot needed\" line; the first 20 went to the screenshot run (pw:<id> = PNG sent back by the run)\nconst safe = u => typeof u === 'string' && /^pw:shot_\\d{1,2}$/.test(u);\nconst shots = plan.placeholders.map((p, i) => {\n  const r = m.screenshots.find(x => x && x.target === p.id);\n  const url = r && r.captured === true && safe(r.attachment_url) ? r.attachment_url : null;\n  const reason = url ? '' : plan.skipped_over_limit.includes(p.id) ? 'Over the 20-screenshot limit' : (r && r.note) || m.reason || 'Not captured';\n  if (lines[p.line] === undefined || !/📸/.test(lines[p.line])) fail('screenshot line moved');\n  return { index: i + 1, target: p.id, line: p.line, description: p.description, url, reason };\n});\nreturn [{ json: { writing: w, title, slug, screenshot_task_id: m.screenshot_task_id || null, screenshot_reason: m.reason || null, shots }, pairedItem: { item: 0 } }];\n"
       }
     },
     {
@@ -223,13 +223,15 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.3,
       "executeOnce": true,
-      "retryOnFail": false,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
       "position": [
         6288,
         1024
       ],
       "parameters": {
-        "url": "https://YOUR_HELP_CENTRE_HOST/api/articles?draft=true&workspace=39&limit=1000&depth=0",
+        "url": "https://YOUR_HELP_CENTRE_HOST/api/articles?draft=true&workspace=39&limit=1000&depth=0&select[slug]=true&select[order]=true&select[parent]=true&select[workspace]=true",
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth",
         "options": {
@@ -286,7 +288,7 @@
         1024
       ],
       "parameters": {
-        "jsCode": "// n8n Code node, local candidate. No network calls. Native node shapes follow\n// the prior editor_converter specimens; actual server rendering is unverified.\n// Replacement: reader-only article plus an owner-restricted execution review bundle.\nconst input=$input.all();\nfunction fail(m){throw new Error('COMPOSE: '+m)}\nfunction one(name){let a;try{a=$(name).all()}catch(_){fail('upstream item unavailable')}if(!Array.isArray(a)||a.length!==1||!a[0]?.json||typeof a[0].json!=='object'||Array.isArray(a[0].json))fail('upstream item count or shape invalid');return a[0].json}\nif(input.length!==1||!input[0]?.json||typeof input[0].json!=='object'||Array.isArray(input[0].json))fail('one input item required');\nconst prep=one('Prepare editor input'), where=one('Reconcile test slug'), result=one('Collect screenshot results'), w=prep.writing;\nif(JSON.stringify(input[0].json)!==JSON.stringify(result))fail('input does not match screenshot results');\nif(!w || typeof w.reader_facing_markdown!=='string' || !Array.isArray(result.shots) || where.workspace!==39 || where.parent!==null || !Number.isSafeInteger(where.order) || where.order<0 || where.slug!==prep.slug || typeof prep.title!=='string' || !prep.title)fail('prepared guide or reconciled placement invalid');\n// Each \"Screenshot needed\" line (by line number) is replaced by its uploaded image or kept as a visible note\nconst shotAt=new Map();\nfor(const s of result.shots){\n if(!Number.isSafeInteger(s.line)||shotAt.has(s.line)||typeof s.available!=='boolean'||typeof s.description!=='string')fail('screenshot line mismatch');\n if(s.available){const m=s.media;if(!m || !Number.isSafeInteger(m.id)||m.id<1 || !Number.isSafeInteger(m.width)||m.width<1||m.width>30000 || !Number.isSafeInteger(m.height)||m.height<1||m.height>30000 || typeof m.src!=='string'||!/^\\/api\\/media\\/file\\/[A-Za-z0-9._-]+\\?workspace=39$/.test(m.src))fail('invalid media');}\n shotAt.set(s.line,s);\n}\n\nconst t=(s,format=0)=>({type:'text',version:1,text:String(s),format,detail:0,mode:'normal',style:''});\nconst e=(type,children)=>({type,version:1,children,direction:'ltr',format:'',indent:0});\nconst p=s=>e('paragraph',[t(s)]), para=children=>e('paragraph',children);\nconst br=()=>({type:'linebreak',version:1});\nlet headingNo=0, blockNo=0;\nfunction hash(s){let h=2166136261;for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619)}return (h>>>0).toString(16).padStart(8,'0')}\nconst prefix=hash(w.reader_facing_markdown)+hash('block:'+w.reader_facing_markdown);\nfunction heading(children,level){return {...e('stable-heading',children),tag:'h'+level,sectionId:'s-pilot-'+(++headingNo),aliases:[]}}\nfunction callout(children,tone){return {type:'block',version:2,format:'',fields:{id:prefix+(++blockNo).toString(16).padStart(8,'0'),blockType:'callout',tone:tone||'info',body:{root:e('root',[para(children)])}}}}\n// Pop-ups and other tall screenshots look oversized at full width (the published guides shrink them)\nfunction shotWidth(m){const r=m.height/m.width;return r>=1.2?60:r>=0.75?80:100}\nfunction image(s){return {type:'guide-image',version:1,format:'',data:{mediaId:s.media.id,naturalWidth:s.media.width,naturalHeight:s.media.height,src:s.media.src,alt:s.alt??s.caption,caption:s.caption,showCaption:!!s.caption,width:shotWidth(s.media),alignment:'center'}}}\nfunction append(out,s,fmt){if(!s)return;const a=out[out.length-1];if(a&&a.type==='text'&&a.format===fmt)a.text+=s;else out.push(t(s,fmt))}\n// Inline parser adapted from the earlier converter. Unsupported or ambiguous\n// syntax is preserved verbatim in a text node, with a private review note.\nfunction inlines(s,inherited=0,allowLink=true){\n let i=0;\n function scan(stop,fmt){\n  const out=[];\n  while(i<s.length){\n   if(stop&&s.startsWith(stop,i)){\n    const intraword=stop==='_'&&/[A-Za-z0-9]/.test(s[i-1]||'')&&/[A-Za-z0-9]/.test(s[i+1]||'');\n    const innerOpener=(stop==='*'||stop==='_')&&s.startsWith(stop+stop,i)&&!s.startsWith(stop+stop+stop,i)&&/\\s/.test(s[i-1]||'');\n    if(!intraword&&!innerOpener){\n     if((stop==='*'||stop==='_')&&s.startsWith(stop+stop,i)&&!s.startsWith(stop+stop+stop,i)) throw Error('ambiguous emphasis');\n     if(/\\s/.test(s[i-1]||'')) throw Error('emphasis closes after whitespace');\n     i+=stop.length;return out;\n    }\n   }\n   const c=s[i],next=s[i+1]||'';\n   if(c==='\\u0000'){out.push(br());i++;continue}\n   if(c==='\\\\'){if(!next||!/[!\"#$%&'()*+,\\-./:;<=>?@[\\\\\\]^_`{|}~]/.test(next))throw Error('unsupported escape');append(out,next,fmt);i+=2;continue}\n   if((c==='!'&&next==='[')||(c==='~'&&next==='~')||(c==='='&&next==='=')||(c==='$'&&next==='$')||(c==='$'&&/^\\$[^\\s$][^$\\n]*\\$/.test(s.slice(i))))throw Error('unsupported inline syntax');\n   if((c==='<'&&/^<(?:\\/?[A-Za-z][^>]*>|!|\\?)/.test(s.slice(i)))||c==='|'||(c==='&'&&/^&(?:#\\d+|#x[0-9a-f]+|[a-z][a-z0-9]+);/i.test(s.slice(i))))throw Error('HTML, entities or tables');\n   if(c==='['){\n    if(!allowLink)throw Error('nested link');let j=i+1,escaped=false;\n    for(;j<s.length;j++){if(!escaped&&s[j]===']')break;if(!escaped&&s[j]==='[')throw Error('nested label');if(!escaped&&s[j]==='\\\\')escaped=true;else escaped=false}\n    if(j>=s.length||s[j+1]!=='(')throw Error('unsupported bracket or reference link');\n    const end=s.indexOf(')',j+2);if(end<0)throw Error('unclosed link');\n    const label=s.slice(i+1,j),url=s.slice(j+2,end);\n    if(!label||!/^(?:https?:\\/\\/[^\\s()<>]+|mailto:[^\\s()<>]+)$/i.test(url))throw Error('unsupported link URL');\n    const children=inlines(label,fmt,false);if(!children.length||children.some(n=>n.type==='linebreak'))throw Error('invalid link label');\n    out.push({...e('link',children),fields:{linkType:'custom',url,newTab:false}});i=end+1;continue;\n   }\n   if(c===']')throw Error('unescaped bracket');\n   if(c==='`'){\n    if(next==='`')throw Error('multi-backtick code');const end=s.indexOf('`',i+1);if(end<0)throw Error('unclosed code');\n    const code=s.slice(i+1,end);if(!code||code.includes('\\u0000')||/^ | $/.test(code))throw Error('unsupported code');\n    append(out,code,fmt|16);i=end+1;continue;\n   }\n   if(c==='*'||c==='_'){\n    if(c==='_'&&/[A-Za-z0-9]/.test(s[i-1]||'')&&/[A-Za-z0-9]/.test(next)){append(out,c,fmt);i++;continue}\n    const marker=next===c?c+c:c;if(!s[i+marker.length]||/\\s/.test(s[i+marker.length]))throw Error('unmatched emphasis');\n    i+=marker.length;const sub=scan(marker,fmt|(marker.length===2?1:2));if(!sub.length)throw Error('empty emphasis');out.push(...sub);continue;\n   }\n   append(out,c,fmt);i++;\n  }\n  if(stop)throw Error('unclosed emphasis');return out;\n }\n return scan(null,inherited);\n}\nconst warnings=[];\nfunction inlineSafe(s,context){try{return inlines(s)}catch(_){warnings.push(context+': unsupported inline Markdown retained literally');return [t(s.replace(/\\u0000/g,'\\n'))]}}\nfunction plain(nodes){return nodes.map(n=>n.type==='text'?n.text:n.children?plain(n.children):n.type==='linebreak'?'\\n':'').join('')}\nfunction join(parts){let s='';for(let i=0;i<parts.length;i++){const x=parts[i],last=i===parts.length-1;s+=x.replace(/ +$/,'')+(last?'':/ {2,}$/.test(x)?'\\u0000':' ')}return s}\nfunction listNode(items,ordered){return {...e('list',items.map(x=>({...e('listitem',x.children),value:x.value}))),listType:ordered?'number':'bullet',tag:ordered?'ol':'ul',start:items[0].value}}\nfunction listMatch(line){return /^([-+*]|\\d+[.)]) +(.+)$/.exec(line)}\nfunction starts(line){return /^(?:#{1,6}\\s|>|[-+*] +|\\d+[.)] +|(?:---+|\\*\\*\\*+|___+)\\s*$|```|~~~)/.test(line)}\nfunction tableCells(line){\n const s=line.trim();if(!s.includes('|')||/\\\\\\||`[^`]*\\|[^`]*`/.test(s))return null;\n const parts=s.replace(/^\\|/,'').replace(/\\|$/,'').split('|').map(x=>x.trim());return parts.length>1?parts:null;\n}\nconst children=[];\nlet count=0;\nfunction pushShot(s){\n if(s.available){children.push(image({media:s.media,caption:'',alt:s.description}));count++}\n else children.push(callout([t('📸 Screenshot needed: ',1),t(s.description)]));\n}\n// Former fixed-anchor placement, now unused: screenshots replace their own lines\nfunction insertAt(){}\nfunction anchored(){return false}\n// Render source and reviewer Markdown using real native nodes. Unsupported\n// block constructs are retained line-for-line, never silently discarded.\nfunction render(markdown,reader){\n const lines=markdown.replace(/\\r\\n/g,'\\n').split('\\n');let i=0,title=null;\n while(i<lines.length){\n  const start=i,l=lines[i];if(!l.trim()){i++;continue}\n  if(reader&&shotAt.has(i)){pushShot(shotAt.get(i));i++;continue}\n  const ctx=(reader?'Reader':'Reviewer')+' line '+(i+1);\n  if(/^\\s*(?:```|~~~)/.test(l)){\n   const marker=(l.trim().match(/^(?:`{3,}|~{3,})/)||[])[0];warnings.push(ctx+': fenced block retained literally');\n   children.push(p(l));i++;while(i<lines.length){const q=lines[i];children.push(p(q));i++;if(marker&&q.trim().startsWith(marker))break}if(reader)insertAt(start,i-1);continue;\n  }\n  const hm=/^(#{1,6}) +(.+?)\\s*$/.exec(l);\n  if(hm){const z=inlineSafe(hm[2],ctx),level=hm[1].length;if(reader&&level===1&&title===null)title=plain(z);else children.push(heading(z,level));i++;if(reader)insertAt(start,start);continue}\n  if(/^(?:---+|\\*\\*\\*+|___+)\\s*$/.test(l)){children.push({type:'horizontalrule',version:1});i++;continue}\n  // A simple pipe table is represented as a readable list of labeled rows;\n  // no unverified editor table node is invented. Exact Markdown stays in the bundle.\n  const headers=tableCells(l),separator=i+1<lines.length?tableCells(lines[i+1]):null;\n  if(headers&&separator&&headers.length===separator.length&&separator.every(x=>/^:?-{3,}:?$/.test(x))&&headers.every(x=>x)){\n   let j=i+2,rows=[];while(j<lines.length&&lines[j].trim()&&lines[j].includes('|')){const row=tableCells(lines[j]);if(!row||row.length!==headers.length)break;rows.push({line:j,cells:row});j++}\n   if(rows.length){\n    i+=2;let chunk=[],v=1;\n    function flushTable(){if(chunk.length){children.push(listNode(chunk,false));chunk=[]}}\n    for(const row of rows){const c=[];for(let k=0;k<headers.length;k++){if(k)c.push(t('  ·  '));const label=inlineSafe(headers[k],ctx);for(const n of label){if(n.type==='text')n.format|=1;c.push(n)}c.push(t(': '));c.push(...inlineSafe(row.cells[k],(reader?'Reader':'Reviewer')+' line '+(row.line+1)))}chunk.push({value:v++,children:c});i=row.line+1;if(reader&&anchored(row.line,row.line)){flushTable();insertAt(row.line,row.line)}}\n    flushTable();continue;\n   }\n  }\n  if(/^>/.test(l)){\n   const parts=[];while(i<lines.length&&/^>/.test(lines[i])&&!(reader&&shotAt.has(i))){parts.push(lines[i].replace(/^> ?/,''));i++}\n   if(parts.some(x=>/^\\s*(?:>|[-+*] +|\\d+[.)] +|#{1,6} |```|~~~)/.test(x))){warnings.push(ctx+': structured blockquote retained literally');for(let j=start;j<i;j++)children.push(p(lines[j]))}\n   else{const body=join(parts);children.push(callout(inlineSafe(body,ctx),reader&&/^\\*\\*(Important|Warning)\\b/i.test(body.trim())?'warning':'info'))}\n   if(reader)insertAt(start,i-1);continue;\n  }\n  const lm=listMatch(l);\n  if(lm){\n   const ordered=/^\\d/.test(lm[1]);let chunk=[],nextValue=ordered?Number(lm[1].slice(0,-1)):1;\n   if(!Number.isSafeInteger(nextValue)||nextValue<1){warnings.push(ctx+': invalid list start retained literally');children.push(p(l));i++;if(reader)insertAt(start,start);continue}\n   function flush(){if(chunk.length){children.push(listNode(chunk,ordered));chunk=[]}}\n   while(i<lines.length){\n    const m=listMatch(lines[i]);if(!m||/^\\d/.test(m[1])!==ordered)break;\n    const itemStart=i,rawNum=ordered?Number(m[1].slice(0,-1)):nextValue;\n    if(!Number.isSafeInteger(rawNum)||rawNum<1)break;\n    if(ordered&&rawNum!==nextValue&&rawNum!==1){flush();nextValue=rawNum}\n    const value=nextValue,parts=[m[2]],indent=lines[i].length-m[2].length;i++;\n    while(i<lines.length&&/^ +\\S/.test(lines[i])&&!/^ +(?:[-+*]|\\d+[.)]) +/.test(lines[i])&&!(reader&&shotAt.has(i))){\n     const spaces=/^ */.exec(lines[i])[0].length;if(spaces<indent||spaces>=indent+4)break;\n     parts.push(lines[i].slice(indent));i++;\n    }\n    chunk.push({value,children:inlineSafe(join(parts),(reader?'Reader':'Reviewer')+' line '+(itemStart+1))});nextValue=value+1;\n    if(reader&&anchored(itemStart,i-1)){flush();insertAt(itemStart,i-1)}\n   }\n   flush();continue;\n  }\n  const nested=/^( +)([-+*]|\\d+[.)]) +(.+)$/.exec(l);\n  if(nested){\n   const spaces=nested[1].length,ordered=/^\\d/.test(nested[2]);let value=ordered?Number(nested[2].slice(0,-1)):1,group=[];\n   if(Number.isSafeInteger(value)&&value>0){\n    warnings.push(ctx+': nested list rendered separately; review hierarchy');\n    while(i<lines.length){const n=/^( +)([-+*]|\\d+[.)]) +(.+)$/.exec(lines[i]);if(!n||n[1].length!==spaces||/^\\d/.test(n[2])!==ordered)break;group.push({value:value++,children:inlineSafe(n[3],(reader?'Reader':'Reviewer')+' line '+(i+1))});i++}\n    const node=listNode(group,ordered);node.indent=Math.max(1,Math.floor(spaces/2));children.push(node);if(reader)insertAt(start,i-1);continue;\n   }\n  }\n  if(/^\\s{4,}\\S/.test(l)||/^ {0,3}:::/.test(l)){\n   warnings.push(ctx+': nested or indented block retained literally');children.push(p(l));i++;if(reader)insertAt(start,start);continue;\n  }\n  const parts=[l];i++;\n  // Stop a paragraph at an anchor so an image stays next to its source line.\n  while(i<lines.length&&lines[i].trim()&&!starts(lines[i])&&!/^\\s+(?:[-+*]|\\d+[.)]) +/.test(lines[i])&&!/^\\s{4,}\\S/.test(lines[i])&&!(reader&&shotAt.has(i))){parts.push(lines[i]);i++}\n  children.push(para(inlineSafe(join(parts),ctx)));if(reader)insertAt(start,i-1);\n }\n return title;\n}\nconst title=render(w.reader_facing_markdown,true);\nif(title!==prep.title)fail('rendered title changed');\nif(count!==result.shots.filter(s=>s.available).length)fail('not every uploaded screenshot was placed');\n// Reviewer notes at the end of the draft: screenshots, fact-check, file checks, writer questions and source PRs\nconst missingShots=result.shots.filter(s=>!s.available);\n// Test-store setup the screenshot run did first (switching the feature on, test orders...), so the reviewer knows what changed\nlet setupRun=null;try{setupRun=$('Shots: read results').isExecuted?$('Shots: read results').first().json.setup:null}catch(e){setupRun=null}\nconst setupWord={done:'Done',already:'Already set up',failed:'Could not do',skipped:'Skipped'};\nconst setupLines=setupRun&&Array.isArray(setupRun.tasks)&&setupRun.tasks.length?['','Test store set up before the screenshots (demo store; changes are left in place):','',...setupRun.tasks.map(x=>'- '+(setupWord[x.status]||'Status unknown')+': '+String(x.summary||x.task||'').replace(/\\s+/g,' ').replace(/[<>]/g,'').slice(0,250))]:[];\nconst notes=[w.reviewer_checks_markdown,'','### Source PRs','',...w.source_prs.map(u=>'- '+u)];\nchildren.push({type:'horizontalrule',version:1});\nchildren.push(heading([t('Reviewer notes — delete before publishing')],2));\nchildren.push(callout([t('Internal review material generated with this draft. Work through each point, then delete this whole section before publishing.',1)]));\nrender(notes.join('\\n'),false);\nchildren.unshift(callout([t('UNVERIFIED DRAFT written from pull-request code. Check it against the live product, work through the Reviewer notes at the end, and delete them before publishing.')]));\nconst content={root:e('root',children)};\nconst request={workspace:39,title,slug:where.slug,kind:'article',parent:where.parent,order:where.order,content,_status:'draft',publishedAt:null};\n// Preserve the *entire* upstream finalizer, including raw/quarantined checker data,\n// findings, omissions, limitations, all sources and model data; no selective dropping.\n// Also retain original screenshot manifest/plan and per-slot outcomes privately.\nconst reviewer_bundle={writing:w,screenshots:result.shots,screenshot_task_id:result.screenshot_task_id,screenshot_reason:result.screenshot_reason,formatting_warnings:warnings};\nreturn [{json:{request,screenshot_count:count,reviewer_bundle},pairedItem:{item:0}}];\n"
+        "jsCode": "// n8n Code node, local candidate. No network calls. Native node shapes follow\n// the prior editor_converter specimens; actual server rendering is unverified.\n// Replacement: reader-only article plus an owner-restricted execution review bundle.\nconst input=$input.all();\nfunction fail(m){throw new Error('COMPOSE: '+m)}\nfunction one(name){let a;try{a=$(name).all()}catch(_){fail('upstream item unavailable')}if(!Array.isArray(a)||a.length!==1||!a[0]?.json||typeof a[0].json!=='object'||Array.isArray(a[0].json))fail('upstream item count or shape invalid');return a[0].json}\nif(input.length!==1||!input[0]?.json||typeof input[0].json!=='object'||Array.isArray(input[0].json))fail('one input item required');\nconst prep=one('Prepare editor input'), where=one('Reconcile test slug'), result=one('Collect screenshot results'), w=prep.writing;\nif(JSON.stringify(input[0].json)!==JSON.stringify(result))fail('input does not match screenshot results');\nif(!w || typeof w.reader_facing_markdown!=='string' || !Array.isArray(result.shots) || where.workspace!==39 || where.parent!==null || !Number.isSafeInteger(where.order) || where.order<0 || where.slug!==prep.slug || typeof prep.title!=='string' || !prep.title)fail('prepared guide or reconciled placement invalid');\n// Each \"Screenshot needed\" line (by line number) is replaced by its uploaded image or kept as a visible note\nconst shotAt=new Map();\nfor(const s of result.shots){\n if(!Number.isSafeInteger(s.line)||shotAt.has(s.line)||typeof s.available!=='boolean'||typeof s.description!=='string')fail('screenshot line mismatch');\n if(s.available){const m=s.media;if(!m || !Number.isSafeInteger(m.id)||m.id<1 || !Number.isSafeInteger(m.width)||m.width<1||m.width>30000 || !Number.isSafeInteger(m.height)||m.height<1||m.height>30000 || typeof m.src!=='string'||!/^\\/api\\/media\\/file\\/[A-Za-z0-9._-]+\\?workspace=39$/.test(m.src))fail('invalid media');}\n shotAt.set(s.line,s);\n}\n\nconst t=(s,format=0)=>({type:'text',version:1,text:String(s),format,detail:0,mode:'normal',style:''});\nconst e=(type,children)=>({type,version:1,children,direction:'ltr',format:'',indent:0});\nconst p=s=>e('paragraph',[t(s)]), para=children=>e('paragraph',children);\nconst br=()=>({type:'linebreak',version:1});\nlet headingNo=0, blockNo=0;\nfunction hash(s){let h=2166136261;for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619)}return (h>>>0).toString(16).padStart(8,'0')}\nconst prefix=hash(w.reader_facing_markdown)+hash('block:'+w.reader_facing_markdown);\nfunction heading(children,level){return {...e('stable-heading',children),tag:'h'+level,sectionId:'s-pilot-'+(++headingNo),aliases:[]}}\nfunction callout(children,tone){return {type:'block',version:2,format:'',fields:{id:prefix+(++blockNo).toString(16).padStart(8,'0'),blockType:'callout',tone:tone||'info',body:{root:e('root',[para(children)])}}}}\n// Pop-ups and other tall screenshots look oversized at full width (the published guides shrink them)\nfunction shotWidth(m){const r=m.height/m.width;return r>=1.2?60:r>=0.75?80:100}\nfunction image(s){return {type:'guide-image',version:1,format:'',data:{mediaId:s.media.id,naturalWidth:s.media.width,naturalHeight:s.media.height,src:s.media.src,alt:s.alt??s.caption,caption:s.caption,showCaption:!!s.caption,width:shotWidth(s.media),alignment:'center'}}}\nfunction append(out,s,fmt){if(!s)return;const a=out[out.length-1];if(a&&a.type==='text'&&a.format===fmt)a.text+=s;else out.push(t(s,fmt))}\n// Inline parser adapted from the earlier converter. Unsupported or ambiguous\n// syntax is preserved verbatim in a text node, with a private review note.\nfunction inlines(s,inherited=0,allowLink=true){\n let i=0;\n function scan(stop,fmt){\n  const out=[];\n  while(i<s.length){\n   if(stop&&s.startsWith(stop,i)){\n    const intraword=stop==='_'&&/[A-Za-z0-9]/.test(s[i-1]||'')&&/[A-Za-z0-9]/.test(s[i+1]||'');\n    const innerOpener=(stop==='*'||stop==='_')&&s.startsWith(stop+stop,i)&&!s.startsWith(stop+stop+stop,i)&&/\\s/.test(s[i-1]||'');\n    if(!intraword&&!innerOpener){\n     if((stop==='*'||stop==='_')&&s.startsWith(stop+stop,i)&&!s.startsWith(stop+stop+stop,i)) throw Error('ambiguous emphasis');\n     if(/\\s/.test(s[i-1]||'')) throw Error('emphasis closes after whitespace');\n     i+=stop.length;return out;\n    }\n   }\n   const c=s[i],next=s[i+1]||'';\n   if(c==='\\u0000'){out.push(br());i++;continue}\n   if(c==='\\\\'){if(!next||!/[!\"#$%&'()*+,\\-./:;<=>?@[\\\\\\]^_`{|}~]/.test(next))throw Error('unsupported escape');append(out,next,fmt);i+=2;continue}\n   if((c==='!'&&next==='[')||(c==='~'&&next==='~')||(c==='='&&next==='=')||(c==='$'&&next==='$')||(c==='$'&&/^\\$[^\\s$][^$\\n]*\\$/.test(s.slice(i))))throw Error('unsupported inline syntax');\n   if((c==='<'&&/^<(?:\\/?[A-Za-z][^>]*>|!|\\?)/.test(s.slice(i)))||c==='|'||(c==='&'&&/^&(?:#\\d+|#x[0-9a-f]+|[a-z][a-z0-9]+);/i.test(s.slice(i))))throw Error('HTML, entities or tables');\n   if(c==='['){\n    if(!allowLink)throw Error('nested link');let j=i+1,escaped=false;\n    for(;j<s.length;j++){if(!escaped&&s[j]===']')break;if(!escaped&&s[j]==='[')throw Error('nested label');if(!escaped&&s[j]==='\\\\')escaped=true;else escaped=false}\n    if(j>=s.length||s[j+1]!=='(')throw Error('unsupported bracket or reference link');\n    const end=s.indexOf(')',j+2);if(end<0)throw Error('unclosed link');\n    const label=s.slice(i+1,j),url=s.slice(j+2,end);\n    if(!label||!/^(?:https?:\\/\\/[^\\s()<>]+|mailto:[^\\s()<>]+)$/i.test(url))throw Error('unsupported link URL');\n    const children=inlines(label,fmt,false);if(!children.length||children.some(n=>n.type==='linebreak'))throw Error('invalid link label');\n    out.push({...e('link',children),fields:{linkType:'custom',url,newTab:false}});i=end+1;continue;\n   }\n   if(c===']')throw Error('unescaped bracket');\n   if(c==='`'){\n    if(next==='`')throw Error('multi-backtick code');const end=s.indexOf('`',i+1);if(end<0)throw Error('unclosed code');\n    const code=s.slice(i+1,end);if(!code||code.includes('\\u0000')||/^ | $/.test(code))throw Error('unsupported code');\n    append(out,code,fmt|16);i=end+1;continue;\n   }\n   if(c==='*'||c==='_'){\n    if(c==='_'&&/[A-Za-z0-9]/.test(s[i-1]||'')&&/[A-Za-z0-9]/.test(next)){append(out,c,fmt);i++;continue}\n    const marker=next===c?c+c:c;if(!s[i+marker.length]||/\\s/.test(s[i+marker.length]))throw Error('unmatched emphasis');\n    i+=marker.length;const sub=scan(marker,fmt|(marker.length===2?1:2));if(!sub.length)throw Error('empty emphasis');out.push(...sub);continue;\n   }\n   append(out,c,fmt);i++;\n  }\n  if(stop)throw Error('unclosed emphasis');return out;\n }\n return scan(null,inherited);\n}\nconst warnings=[];\nfunction inlineSafe(s,context){try{return inlines(s)}catch(_){warnings.push(context+': unsupported inline Markdown retained literally');return [t(s.replace(/\\u0000/g,'\\n'))]}}\nfunction plain(nodes){return nodes.map(n=>n.type==='text'?n.text:n.children?plain(n.children):n.type==='linebreak'?'\\n':'').join('')}\nfunction join(parts){let s='';for(let i=0;i<parts.length;i++){const x=parts[i],last=i===parts.length-1;s+=x.replace(/ +$/,'')+(last?'':/ {2,}$/.test(x)?'\\u0000':' ')}return s}\nfunction listNode(items,ordered){return {...e('list',items.map(x=>({...e('listitem',x.children),value:x.value}))),listType:ordered?'number':'bullet',tag:ordered?'ol':'ul',start:items[0].value}}\nfunction listMatch(line){return /^([-+*]|\\d+[.)]) +(.+)$/.exec(line)}\nfunction starts(line){return /^(?:#{1,6}\\s|>|[-+*] +|\\d+[.)] +|(?:---+|\\*\\*\\*+|___+)\\s*$|```|~~~)/.test(line)}\nfunction tableCells(line){\n const s=line.trim();if(!s.includes('|')||/\\\\\\||`[^`]*\\|[^`]*`/.test(s))return null;\n const parts=s.replace(/^\\|/,'').replace(/\\|$/,'').split('|').map(x=>x.trim());return parts.length>1?parts:null;\n}\nconst children=[];\n// Where each planned picture goes: \"Add pictures\" finds the note by this block id\nconst picture_slots=[];\nlet count=0;\nfunction pushShot(s){\n if(s.available){children.push(image({media:s.media,caption:'',alt:s.description}));count++}\n else {const c=callout([t('📸 Screenshot needed: ',1),t(s.description)]);children.push(c);if(s.target)picture_slots.push({id:s.target,block_id:c.fields.id,description:s.description})}\n}\n// Former fixed-anchor placement, now unused: screenshots replace their own lines\nfunction insertAt(){}\nfunction anchored(){return false}\n// Render source and reviewer Markdown using real native nodes. Unsupported\n// block constructs are retained line-for-line, never silently discarded.\nfunction render(markdown,reader){\n const lines=markdown.replace(/\\r\\n/g,'\\n').split('\\n');let i=0,title=null;\n while(i<lines.length){\n  const start=i,l=lines[i];if(!l.trim()){i++;continue}\n  if(reader&&shotAt.has(i)){pushShot(shotAt.get(i));i++;continue}\n  const ctx=(reader?'Reader':'Reviewer')+' line '+(i+1);\n  if(/^\\s*(?:```|~~~)/.test(l)){\n   const marker=(l.trim().match(/^(?:`{3,}|~{3,})/)||[])[0];warnings.push(ctx+': fenced block retained literally');\n   children.push(p(l));i++;while(i<lines.length){const q=lines[i];children.push(p(q));i++;if(marker&&q.trim().startsWith(marker))break}if(reader)insertAt(start,i-1);continue;\n  }\n  const hm=/^(#{1,6}) +(.+?)\\s*$/.exec(l);\n  if(hm){const z=inlineSafe(hm[2],ctx),level=hm[1].length;if(reader&&level===1&&title===null)title=plain(z);else children.push(heading(z,level));i++;if(reader)insertAt(start,start);continue}\n  if(/^(?:---+|\\*\\*\\*+|___+)\\s*$/.test(l)){children.push({type:'horizontalrule',version:1});i++;continue}\n  // A simple pipe table is represented as a readable list of labeled rows;\n  // no unverified editor table node is invented. Exact Markdown stays in the bundle.\n  const headers=tableCells(l),separator=i+1<lines.length?tableCells(lines[i+1]):null;\n  if(headers&&separator&&headers.length===separator.length&&separator.every(x=>/^:?-{3,}:?$/.test(x))&&headers.every(x=>x)){\n   let j=i+2,rows=[];while(j<lines.length&&lines[j].trim()&&lines[j].includes('|')){const row=tableCells(lines[j]);if(!row||row.length!==headers.length)break;rows.push({line:j,cells:row});j++}\n   if(rows.length){\n    i+=2;let chunk=[],v=1;\n    function flushTable(){if(chunk.length){children.push(listNode(chunk,false));chunk=[]}}\n    for(const row of rows){const c=[];for(let k=0;k<headers.length;k++){if(k)c.push(t('  ·  '));const label=inlineSafe(headers[k],ctx);for(const n of label){if(n.type==='text')n.format|=1;c.push(n)}c.push(t(': '));c.push(...inlineSafe(row.cells[k],(reader?'Reader':'Reviewer')+' line '+(row.line+1)))}chunk.push({value:v++,children:c});i=row.line+1;if(reader&&anchored(row.line,row.line)){flushTable();insertAt(row.line,row.line)}}\n    flushTable();continue;\n   }\n  }\n  if(/^>/.test(l)){\n   const parts=[];while(i<lines.length&&/^>/.test(lines[i])&&!(reader&&shotAt.has(i))){parts.push(lines[i].replace(/^> ?/,''));i++}\n   if(parts.some(x=>/^\\s*(?:>|[-+*] +|\\d+[.)] +|#{1,6} |```|~~~)/.test(x))){warnings.push(ctx+': structured blockquote retained literally');for(let j=start;j<i;j++)children.push(p(lines[j]))}\n   else{const body=join(parts);children.push(callout(inlineSafe(body,ctx),reader&&/^\\*\\*(Important|Warning)\\b/i.test(body.trim())?'warning':'info'))}\n   if(reader)insertAt(start,i-1);continue;\n  }\n  const lm=listMatch(l);\n  if(lm){\n   const ordered=/^\\d/.test(lm[1]);let chunk=[],nextValue=ordered?Number(lm[1].slice(0,-1)):1;\n   if(!Number.isSafeInteger(nextValue)||nextValue<1){warnings.push(ctx+': invalid list start retained literally');children.push(p(l));i++;if(reader)insertAt(start,start);continue}\n   function flush(){if(chunk.length){children.push(listNode(chunk,ordered));chunk=[]}}\n   while(i<lines.length){\n    const m=listMatch(lines[i]);if(!m||/^\\d/.test(m[1])!==ordered)break;\n    const itemStart=i,rawNum=ordered?Number(m[1].slice(0,-1)):nextValue;\n    if(!Number.isSafeInteger(rawNum)||rawNum<1)break;\n    if(ordered&&rawNum!==nextValue&&rawNum!==1){flush();nextValue=rawNum}\n    const value=nextValue,parts=[m[2]],indent=lines[i].length-m[2].length;i++;\n    while(i<lines.length&&/^ +\\S/.test(lines[i])&&!/^ +(?:[-+*]|\\d+[.)]) +/.test(lines[i])&&!(reader&&shotAt.has(i))){\n     const spaces=/^ */.exec(lines[i])[0].length;if(spaces<indent||spaces>=indent+4)break;\n     parts.push(lines[i].slice(indent));i++;\n    }\n    chunk.push({value,children:inlineSafe(join(parts),(reader?'Reader':'Reviewer')+' line '+(itemStart+1))});nextValue=value+1;\n    if(reader&&anchored(itemStart,i-1)){flush();insertAt(itemStart,i-1)}\n   }\n   flush();continue;\n  }\n  const nested=/^( +)([-+*]|\\d+[.)]) +(.+)$/.exec(l);\n  if(nested){\n   const spaces=nested[1].length,ordered=/^\\d/.test(nested[2]);let value=ordered?Number(nested[2].slice(0,-1)):1,group=[];\n   if(Number.isSafeInteger(value)&&value>0){\n    warnings.push(ctx+': nested list rendered separately; review hierarchy');\n    while(i<lines.length){const n=/^( +)([-+*]|\\d+[.)]) +(.+)$/.exec(lines[i]);if(!n||n[1].length!==spaces||/^\\d/.test(n[2])!==ordered)break;group.push({value:value++,children:inlineSafe(n[3],(reader?'Reader':'Reviewer')+' line '+(i+1))});i++}\n    const node=listNode(group,ordered);node.indent=Math.max(1,Math.floor(spaces/2));children.push(node);if(reader)insertAt(start,i-1);continue;\n   }\n  }\n  if(/^\\s{4,}\\S/.test(l)||/^ {0,3}:::/.test(l)){\n   warnings.push(ctx+': nested or indented block retained literally');children.push(p(l));i++;if(reader)insertAt(start,start);continue;\n  }\n  const parts=[l];i++;\n  // Stop a paragraph at an anchor so an image stays next to its source line.\n  while(i<lines.length&&lines[i].trim()&&!starts(lines[i])&&!/^\\s+(?:[-+*]|\\d+[.)]) +/.test(lines[i])&&!/^\\s{4,}\\S/.test(lines[i])&&!(reader&&shotAt.has(i))){parts.push(lines[i]);i++}\n  children.push(para(inlineSafe(join(parts),ctx)));if(reader)insertAt(start,i-1);\n }\n return title;\n}\nconst title=render(w.reader_facing_markdown,true);\nif(title!==prep.title)fail('rendered title changed');\nif(count!==result.shots.filter(s=>s.available).length)fail('not every uploaded screenshot was placed');\n// Reviewer notes at the end of the draft: screenshots, fact-check, file checks, writer questions and source PRs\nconst missingShots=result.shots.filter(s=>!s.available);\n// Test-store setup the screenshot run did first (switching the feature on, test orders...), so the reviewer knows what changed\nconst setupRun=null; // the test store is set up after the draft is saved; see the \"Pictures finished\" Slack message\nconst setupWord={done:'Done',already:'Already set up',failed:'Could not do',skipped:'Skipped'};\nconst setupLines=setupRun&&Array.isArray(setupRun.tasks)&&setupRun.tasks.length?['','Test store set up before the screenshots (demo store; changes are left in place):','',...setupRun.tasks.map(x=>'- '+(setupWord[x.status]||'Status unknown')+': '+String(x.summary||x.task||'').replace(/\\s+/g,' ').replace(/[<>]/g,'').slice(0,250))]:[];\nconst notes=[w.reviewer_checks_markdown,'','### Source PRs','',...w.source_prs.map(u=>'- '+u)];\nchildren.push({type:'horizontalrule',version:1});\nchildren.push(heading([t('Reviewer notes — delete before publishing')],2));\nchildren.push(callout([t('Internal review material generated with this draft. Work through each point, then delete this whole section before publishing.',1)]));\nrender(notes.join('\\n'),false);\nchildren.unshift(callout([t('UNVERIFIED DRAFT written from pull-request code. Check it against the live product, work through the Reviewer notes at the end, and delete them before publishing.')]));\nconst content={root:e('root',children)};\nconst request={workspace:39,title,slug:where.slug,kind:'article',parent:where.parent,order:where.order,content,_status:'draft',publishedAt:null};\n// Preserve the *entire* upstream finalizer, including raw/quarantined checker data,\n// findings, omissions, limitations, all sources and model data; no selective dropping.\n// Also retain original screenshot manifest/plan and per-slot outcomes privately.\nconst reviewer_bundle={writing:w,screenshots:result.shots,screenshot_task_id:result.screenshot_task_id,screenshot_reason:result.screenshot_reason,formatting_warnings:warnings};\nreturn [{json:{request,screenshot_count:count,picture_slots,reviewer_bundle},pairedItem:{item:0}}];\n"
       }
     },
     {
@@ -357,7 +359,9 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.3,
       "executeOnce": true,
-      "retryOnFail": false,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
       "position": [
         8752,
         1024
@@ -416,11 +420,11 @@
       "typeVersion": 2,
       "retryOnFail": false,
       "position": [
-        9200,
+        10992,
         1024
       ],
       "parameters": {
-        "jsCode": "// The #user-guide message: draft link, who asked, which PRs, fact-check and screenshot results.\nconst a = $input.all();\nfunction fail() { throw new Error('SLACK INPUT INVALID: verified single draft required; no message sent'); }\nif (a.length !== 1 || !a[0]?.json || typeof a[0].json !== 'object') fail();\nconst d = a[0].json;\nif (!Number.isSafeInteger(d.article_id) || d.article_id <= 0 || d.article_id === 933 || d.article_id === 934 || d.status !== 'draft' || !Number.isSafeInteger(d.screenshot_count)) fail();\nconst url = 'https://YOUR_HELP_CENTRE_HOST/editor?workspace=39&id=' + d.article_id;\nif (d.draft_url !== url) fail();\nconst cmd = $('Parse Slack command').first().json;\nconst fin = $('Parse fact-check and finalize review').first().json;\nconst shots = $('Collect screenshot results').first().json;\nconst title = $('Compose pilot draft').first().json.request.title;\nconst bundle = $('Aggregate full evidence').first().json;\nconst mode = $('Build guide request with full evidence').first().json.guide_input_mode;\nconst partsInfo = $('Build guide request with full evidence').first().json;\nconst esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst got = shots.shots.filter(s => s.available).length, total = shots.shots.length;\nconst fileIssues = (bundle.fileChecks || []).filter(c => c.resolution !== 'refetched_diff');\n// Real token use (DeepSeek reports it on every call) and an estimated cost. $ per 1M tokens, DeepSeek list peak prices\n// Nov 2026 (cache-hit input priced at 1/10): change here if DeepSeek's prices change.\nconst PRICE = { pro: { miss: 1.32, hit: 0.132, out: 3.96 }, flash: { miss: 0.44, hit: 0.044, out: 1.32 } };\nconst priceOf = m => /flash/i.test(m) ? PRICE.flash : PRICE.pro;\nconst tally = (into, model, u) => { const t = into[model] = into[model] || { calls: 0, prompt_tokens: 0, cache_hit_tokens: 0, completion_tokens: 0 };\n  t.calls += u.calls || 1; t.prompt_tokens += u.prompt_tokens || 0; t.cache_hit_tokens += u.cache_hit_tokens || 0; t.completion_tokens += u.completion_tokens || 0; };\nconst writing = {};\nfor (const nm of ['DeepSeek PR analysis', 'DeepSeek PR analysis retry', 'DeepSeek feature brief', 'DeepSeek guide outline', 'DeepSeek guide', 'DeepSeek guide continuation', 'DeepSeek plain-language rewrite', 'DeepSeek fact-check', 'DeepSeek fact-check retry']) {\n  try { if (!$(nm).isExecuted) continue; for (const it of $(nm).all()) { const j = it.json || {}; const u = j.usage; if (u && typeof u === 'object') tally(writing, String(j.model || 'deepseek-v4-pro'), { prompt_tokens: u.prompt_tokens, cache_hit_tokens: u.prompt_cache_hit_tokens || 0, completion_tokens: u.completion_tokens }); } } catch (e) {}\n}\nlet runRes = null; try { runRes = $('Shots: read results').isExecuted ? $('Shots: read results').first().json : null; } catch (e) { runRes = null; }\nconst shooting = {}; for (const [m, u] of Object.entries((runRes && runRes.usage) || {})) tally(shooting, m, u);\nlet expRes = null; try { expRes = $('Explore: read notes').isExecuted ? $('Explore: read notes').first().json : null; } catch (e) { expRes = null; }\nfor (const [m, u] of Object.entries((expRes && expRes.usage) || {})) tally(shooting, m, u);\nconst tokensOf = o => Object.values(o).reduce((n, u) => n + u.prompt_tokens + u.completion_tokens, 0);\nconst costOf = o => Object.entries(o).reduce((n, [m, u]) => { const p = priceOf(m); return n + ((u.prompt_tokens - u.cache_hit_tokens) * p.miss + u.cache_hit_tokens * p.hit + u.completion_tokens * p.out) / 1e6; }, 0);\nconst kTok = n => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : Math.round(n / 1000) + 'k';\nconst estCost = Math.round((costOf(writing) + costOf(shooting)) * 100) / 100;\nconst totalMin = cmd.received_at ? Math.round((Date.now() - Date.parse(cmd.received_at)) / 6000) / 10 : null;\nconst usage_log = { run_at: new Date().toISOString(), execution_id: String($execution.id), guide: String(title).slice(0, 200), kind: cmd.update_article ? 'update: ' + cmd.update_article : 'new guide',\n  writing_tokens: tokensOf(writing), screenshot_tokens: tokensOf(shooting), est_cost_usd: estCost,\n  setup_minutes: runRes && runRes.setup_minutes != null ? runRes.setup_minutes : null, screenshot_run_minutes: runRes && runRes.minutes != null ? Number(runRes.minutes) : null, total_minutes: totalMin,\n  details: JSON.stringify({ explore_minutes: expRes ? expRes.run_minutes : null, explore_problem: expRes ? expRes.reason : 'not run', writing, screenshots_and_exploring: shooting, remembered_settings: (runRes && runRes.remembered) || 0, prices_per_1m: PRICE }) };\nconst lines = [\n  ':memo: *Guide draft ready for review:* <' + url + '|' + esc(title) + '>',\n  (cmd.requester_id ? 'Requested by <@' + cmd.requester_id + '> · ' : '') + 'PRs: ' + cmd.prs.map(p => p.repo + '#' + p.id).join(', '),\n  ...(cmd.update_article ? [':arrows_counterclockwise: Update of the published guide <https://YOUR_HELP_CENTRE_HOST/' + cmd.update_article + '|' + esc(cmd.update_article) + '>: this draft has only the new or changed sections. Copy each one into the published guide (a section with the same heading replaces the old one); see \"What changed\" in the Reviewer notes.' +\n    (() => { try { const r = $('Shots: read results').first().json.screenshots || []; const kept = r.filter(s => /^Kept the published/.test(s.note || '')).length, rep = r.filter(s => /^Updated screenshot/.test(s.note || '')).length; return (kept || rep) ? ' Published screenshots: ' + kept + ' kept, ' + rep + ' replaced.' : ''; } catch (e) { return ''; } })()] : []),\n  ':mag: ' + esc(fin.fact_check_summary.line),\n  ':camera: ' + (total ? 'Screenshots: ' + got + ' of ' + total + ' added' + (got < total ? ' (' + (total - got) + ' still needed)' : '') : 'No screenshots requested') +\n    (shots.screenshot_reason && got < total ? ' — ' + esc(shots.screenshot_reason) : ''),\n  ...(fileIssues.length ? [':warning: ' + fileIssues.length + ' changed file(s) could not be read normally; see the Reviewer notes.'] : []),\n  ...(/focused/.test(mode) ? [':information_source: Large feature: the writer saw interface files in full and only the cited parts of other code.'] : []),\n  ...(/^parts/.test(mode) ? [':jigsaw: Very large feature: written in ' + partsInfo.parts + ' parts from an outline that put ' + partsInfo.outline_covered + ' of ' + partsInfo.outline_findings + ' code findings into the guide (' + partsInfo.outline_left_out + ' left out as developer-only, any others added to the closest section); each part had the complete code for its sections.'] : []),\n  ...(/lean/.test(mode) ? [':warning: Very large feature: the guide was written with reduced evidence (' + esc(mode) + '). Check it against the product with extra care.'] : []),\n  ...((() => { try { const t = (runRes && runRes.setup && Array.isArray(runRes.setup.tasks) ? runRes.setup.tasks : []).filter(x => x && x.status === 'failed'); return t.length ? [':construction: Test-store setup could not finish ' + t.length + ' item(s), so some screenshots may be missing. Add the data on the test store and re-run: ' + esc(t.map(x => String(x.summary || x.task)).join('; ').slice(0, 300))] : []; } catch (e) { return []; } })()),\n  ':moneybag: AI use: writing ' + kTok(usage_log.writing_tokens) + ' tokens, screenshots ' + kTok(usage_log.screenshot_tokens) + ' tokens · about $' + estCost.toFixed(2) +\n    (totalMin != null ? ' · ' + Math.round(totalMin) + ' min' : '') + (expRes && expRes.run_minutes ? ' (exploring ' + Math.round(expRes.run_minutes) + ' min)' : (expRes && expRes.reason ? ' (not explored: ' + esc(String(expRes.reason).slice(0, 80)) + ')' : '')) + (usage_log.setup_minutes != null ? ' (store setup ' + Math.round(usage_log.setup_minutes) + ' min' + (runRes && runRes.remembered ? ', ' + runRes.remembered + ' settings remembered from earlier runs' : '') + ')' : ''),\n  'Unpublished draft. Reviewer notes are at the end of the draft; delete them before publishing.'\n];\nreturn [{ json: { article_id: d.article_id, screenshot_count: d.screenshot_count, notification_state: 'DISPATCHING', usage_log, payload: { text: lines.join('\\n'), unfurl_links: false, unfurl_media: false } }, pairedItem: { item: 0 } }];\n"
+        "jsCode": "// The #user-guide message: draft link, who asked, which PRs, fact-check and screenshot results.\nconst a = $('Verify pilot readback').all();\nfunction fail() { throw new Error('SLACK INPUT INVALID: verified single draft required; no message sent'); }\nif (a.length !== 1 || !a[0]?.json || typeof a[0].json !== 'object') fail();\nconst d = a[0].json;\nif (!Number.isSafeInteger(d.article_id) || d.article_id <= 0 || d.article_id === 933 || d.article_id === 934 || d.status !== 'draft' || !Number.isSafeInteger(d.screenshot_count)) fail();\nconst url = 'https://YOUR_HELP_CENTRE_HOST/editor?workspace=39&id=' + d.article_id;\nif (d.draft_url !== url) fail();\nconst cmd = $('Parse Slack command').first().json;\nconst fin = $('Parse fact-check and finalize review').first().json;\nconst shots = $('Collect screenshot results').first().json;\nconst title = $('Compose pilot draft').first().json.request.title;\nconst bundle = $('Aggregate full evidence').first().json;\nconst mode = $('Build guide request with full evidence').first().json.guide_input_mode;\nconst partsInfo = $('Build guide request with full evidence').first().json;\nconst esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst total = shots.shots.length;\n// Did GitHub really start taking the pictures?\nlet pictures_started = false; try { pictures_started = $('Check shots run exists').isExecuted && $('Check shots run exists').first().json.run_confirmed === true; } catch (e) { pictures_started = false; }\nconst fileIssues = (bundle.fileChecks || []).filter(c => c.resolution !== 'refetched_diff');\n// Real token use (DeepSeek reports it on every call) and an estimated cost. $ per 1M tokens, DeepSeek list peak prices\n// Nov 2026 (cache-hit input priced at 1/10): change here if DeepSeek's prices change.\nconst PRICE = { pro: { miss: 1.32, hit: 0.132, out: 3.96 }, flash: { miss: 0.44, hit: 0.044, out: 1.32 } };\nconst priceOf = m => /flash/i.test(m) ? PRICE.flash : PRICE.pro;\nconst tally = (into, model, u) => { const t = into[model] = into[model] || { calls: 0, prompt_tokens: 0, cache_hit_tokens: 0, completion_tokens: 0 };\n  t.calls += u.calls || 1; t.prompt_tokens += u.prompt_tokens || 0; t.cache_hit_tokens += u.cache_hit_tokens || 0; t.completion_tokens += u.completion_tokens || 0; };\nconst writing = {};\nfor (const nm of ['DeepSeek PR analysis', 'DeepSeek PR analysis retry', 'DeepSeek feature brief', 'DeepSeek guide outline', 'DeepSeek guide', 'DeepSeek guide continuation', 'DeepSeek plain-language rewrite', 'DeepSeek fact-check', 'DeepSeek fact-check retry']) {\n  try { if (!$(nm).isExecuted) continue; for (const it of $(nm).all()) { const j = it.json || {}; const u = j.usage; if (u && typeof u === 'object') tally(writing, String(j.model || 'deepseek-v4-pro'), { prompt_tokens: u.prompt_tokens, cache_hit_tokens: u.prompt_cache_hit_tokens || 0, completion_tokens: u.completion_tokens }); } } catch (e) {}\n}\nconst runRes = null; // the pictures come later; \"Add pictures\" adds their cost\nconst shooting = {}; for (const [m, u] of Object.entries((runRes && runRes.usage) || {})) tally(shooting, m, u);\nlet expRes = null; try { expRes = $('Explore: read notes').isExecuted ? $('Explore: read notes').first().json : null; } catch (e) { expRes = null; }\nfor (const [m, u] of Object.entries((expRes && expRes.usage) || {})) tally(shooting, m, u);\nconst tokensOf = o => Object.values(o).reduce((n, u) => n + u.prompt_tokens + u.completion_tokens, 0);\nconst costOf = o => Object.entries(o).reduce((n, [m, u]) => { const p = priceOf(m); return n + ((u.prompt_tokens - u.cache_hit_tokens) * p.miss + u.cache_hit_tokens * p.hit + u.completion_tokens * p.out) / 1e6; }, 0);\nconst kTok = n => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : Math.round(n / 1000) + 'k';\nconst estCost = Math.round((costOf(writing) + costOf(shooting)) * 100) / 100;\nconst totalMin = cmd.received_at ? Math.round((Date.now() - Date.parse(cmd.received_at)) / 6000) / 10 : null;\nconst usage_log = { run_at: new Date().toISOString(), execution_id: String($execution.id), guide: String(title).slice(0, 200), kind: cmd.update_article ? 'update: ' + cmd.update_article : 'new guide',\n  writing_tokens: tokensOf(writing), screenshot_tokens: tokensOf(shooting), est_cost_usd: estCost,\n  setup_minutes: runRes && runRes.setup_minutes != null ? runRes.setup_minutes : null, screenshot_run_minutes: runRes && runRes.minutes != null ? Number(runRes.minutes) : null, total_minutes: totalMin,\n  details: JSON.stringify({ explore_minutes: expRes ? expRes.run_minutes : null, explore_problem: expRes ? expRes.reason : 'not run', writing, screenshots_and_exploring: shooting, remembered_settings: (runRes && runRes.remembered) || 0, prices_per_1m: PRICE }) };\nconst lines = [\n  ':memo: *Guide draft ready for review:* <' + url + '|' + esc(title) + '>',\n  (cmd.requester_id ? 'Requested by <@' + cmd.requester_id + '> · ' : '') + 'PRs: ' + cmd.prs.map(p => p.repo + '#' + p.id).join(', '),\n  ...(cmd.update_article ? [':arrows_counterclockwise: Update of the published guide <https://YOUR_HELP_CENTRE_HOST/' + cmd.update_article + '|' + esc(cmd.update_article) + '>: this draft has only the new or changed sections. Copy each one into the published guide (a section with the same heading replaces the old one); see \"What changed\" in the Reviewer notes.'] : []),\n  ':mag: ' + esc(fin.fact_check_summary.line),\n  !total ? ':camera: No screenshots requested' : pictures_started\n    ? ':camera: *' + total + ' pictures are being taken now* and will be added to this draft by themselves (usually 20 to 40 min). You can read the draft already; please wait for the \"Pictures finished\" message before editing it.'\n    : ':camera: The ' + total + ' pictures could not be started on GitHub. Each one has a \"Screenshot needed\" note in the draft.',\n  ...(fileIssues.length ? [':warning: ' + fileIssues.length + ' changed file(s) could not be read normally; see the Reviewer notes.'] : []),\n  ...(/focused/.test(mode) ? [':information_source: Large feature: the writer saw interface files in full and only the cited parts of other code.'] : []),\n  ...(/^parts/.test(mode) ? [':jigsaw: Very large feature: written in ' + partsInfo.parts + ' parts from an outline that put ' + partsInfo.outline_covered + ' of ' + partsInfo.outline_findings + ' code findings into the guide (' + partsInfo.outline_left_out + ' left out as developer-only, any others added to the closest section); each part had the complete code for its sections.'] : []),\n  ...(/lean/.test(mode) ? [':warning: Very large feature: the guide was written with reduced evidence (' + esc(mode) + '). Check it against the product with extra care.'] : []),\n  ...((() => { try { const t = (runRes && runRes.setup && Array.isArray(runRes.setup.tasks) ? runRes.setup.tasks : []).filter(x => x && x.status === 'failed'); return t.length ? [':construction: Test-store setup could not finish ' + t.length + ' item(s), so some screenshots may be missing. Add the data on the test store and re-run: ' + esc(t.map(x => String(x.summary || x.task)).join('; ').slice(0, 300))] : []; } catch (e) { return []; } })()),\n  ':moneybag: AI use: writing ' + kTok(usage_log.writing_tokens) + ' tokens, screenshots ' + kTok(usage_log.screenshot_tokens) + ' tokens · about $' + estCost.toFixed(2) +\n    (totalMin != null ? ' · ' + Math.round(totalMin) + ' min' : '') + (expRes && expRes.run_minutes ? ' (exploring ' + Math.round(expRes.run_minutes) + ' min)' : (expRes && expRes.reason ? ' (not explored: ' + esc(String(expRes.reason).slice(0, 80)) + ')' : '')) + (usage_log.setup_minutes != null ? ' (store setup ' + Math.round(usage_log.setup_minutes) + ' min' + (runRes && runRes.remembered ? ', ' + runRes.remembered + ' settings remembered from earlier runs' : '') + ')' : ''),\n  'Unpublished draft. Reviewer notes are at the end of the draft; delete them before publishing.'\n];\nreturn [{ json: { article_id: d.article_id, screenshot_count: d.screenshot_count, notification_state: 'DISPATCHING', pictures_started, usage_log, payload: { text: lines.join('\\n'), unfurl_links: false, unfurl_media: false } }, pairedItem: { item: 0 } }];\n"
       }
     },
     {
@@ -432,7 +436,7 @@
       "retryOnFail": false,
       "onError": "continueRegularOutput",
       "position": [
-        9424,
+        11200,
         1024
       ],
       "parameters": {
@@ -473,7 +477,7 @@
       "typeVersion": 2,
       "retryOnFail": false,
       "position": [
-        9648,
+        11424,
         1024
       ],
       "parameters": {
@@ -487,7 +491,7 @@
       "typeVersion": 2.2,
       "retryOnFail": false,
       "position": [
-        9872,
+        11648,
         1024
       ],
       "parameters": {
@@ -520,7 +524,7 @@
       "typeVersion": 2,
       "retryOnFail": false,
       "position": [
-        10096,
+        11872,
         1024
       ],
       "parameters": {
@@ -534,7 +538,7 @@
       "typeVersion": 2,
       "retryOnFail": false,
       "position": [
-        10096,
+        11872,
         1216
       ],
       "parameters": {
@@ -692,8 +696,8 @@
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
       "position": [
-        -448,
-        928
+        -132,
+        980
       ],
       "parameters": {
         "respondWith": "json",
@@ -1106,11 +1110,11 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        5392,
-        1024
+        1808,
+        928
       ],
       "parameters": {
-        "jsCode": "// Screenshots could not be taken (none planned, the GitHub run could not start).\n// The draft is still created; every planned screenshot becomes a visible \"Screenshot needed\" note.\nconst s = $input.first().json || {};\nconst plan = $('SS build feature plan').first().json.screenshot_plan;\nconst reason = plan.mode === 'none' ? (plan.reason || 'No screenshots were requested by the writer')\n  : 'The screenshot run could not be started' + (s.statusCode ? ' (GitHub answered ' + s.statusCode + ')' : '');\nreturn [{ json: { screenshot_task_id: null, screenshots: [], reason }, pairedItem: { item: 0 } }];\n"
+        "jsCode": "// The draft is saved before any screenshot is taken, so nothing that goes wrong later can cost the guide. Every planned picture\n// starts as a visible \"Screenshot needed\" note; \"Guide Builder - Add pictures\" swaps the notes when GitHub sends the pictures.\nconst plan = $('SS build feature plan').first().json.screenshot_plan;\nreturn [{ json: { screenshot_task_id: null, screenshots: [], reason: plan.mode === 'none' ? (plan.reason || 'No screenshots were requested by the writer') : 'Pictures are being taken' }, pairedItem: { item: 0 } }];\n"
       }
     },
     {
@@ -1142,8 +1146,8 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
       "position": [
-        1808,
-        928
+        9424,
+        1024
       ],
       "parameters": {
         "conditions": {
@@ -1156,7 +1160,7 @@
           "conditions": [
             {
               "id": "714037fd-9d50-4c6b-9237-c7124d61d650",
-              "leftValue": "={{ $json.shots_job != null }}",
+              "leftValue": "={{ $('SS build feature plan').first().json.shots_job != null }}",
               "rightValue": "",
               "operator": {
                 "type": "boolean",
@@ -1168,132 +1172,6 @@
           "combinator": "and"
         },
         "options": {}
-      }
-    },
-    {
-      "id": "bda667c3-b953-4967-846b-d712e9a489f4",
-      "name": "Screenshots to upload",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [
-        6736,
-        1024
-      ],
-      "parameters": {
-        "jsCode": "// One item per captured screenshot to download and upload; a single \"none\" item keeps the chain moving when there are none.\nconst prep = $('Prepare editor input').first().json;\nconst todo = prep.shots.filter(s => s.url).map(s => ({ json: { index: s.index, target: s.target, url: s.url, description: s.description }, pairedItem: { item: 0 } }));\nreturn todo.length ? todo : [{ json: { none: true }, pairedItem: { item: 0 } }];\n"
-      }
-    },
-    {
-      "id": "234f0af1-7abb-48ed-931a-06b3385d3abb",
-      "name": "Any screenshots to upload?",
-      "type": "n8n-nodes-base.if",
-      "typeVersion": 2.2,
-      "position": [
-        6960,
-        1024
-      ],
-      "parameters": {
-        "conditions": {
-          "options": {
-            "caseSensitive": true,
-            "leftValue": "",
-            "typeValidation": "strict",
-            "version": 2
-          },
-          "conditions": [
-            {
-              "id": "63c4edf8-b148-4d26-aab4-eeb582a0ab58",
-              "leftValue": "={{ $json.none !== true }}",
-              "rightValue": "",
-              "operator": {
-                "type": "boolean",
-                "operation": "true",
-                "singleValue": true
-              }
-            }
-          ],
-          "combinator": "and"
-        },
-        "options": {}
-      }
-    },
-    {
-      "id": "d87fb4e2-e6ce-4097-922c-63f5e49ac7eb",
-      "name": "Check screenshot PNG",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [
-        7408,
-        1024
-      ],
-      "parameters": {
-        "jsCode": "// Keeps only complete, real PNGs (signature, header, image data and end marker; at most 8 MiB). Others become \"not usable\".\nconst out = [];\nconst items = $input.all();\nfor (let i = 0; i < items.length; i++) {\n  const it = items[i], r = it.json || {};\n  const bad = reason => out.push({ json: { valid: false, reason }, pairedItem: { item: i } });\n  if (r.statusCode !== 200 || !it.binary || !it.binary.data) { bad('Screenshot download failed'); continue; }\n  let buf;\n  try { buf = await this.helpers.getBinaryDataBuffer(i, 'data'); } catch (_) { bad('Screenshot file unavailable'); continue; }\n  const sig = [137, 80, 78, 71, 13, 10, 26, 10];\n  if (buf.length < 45 || buf.length > 8388608 || !sig.every((v, n) => buf[n] === v) || buf.toString('ascii', 12, 16) !== 'IHDR' || buf.readUInt32BE(8) !== 13) { bad('Not a usable PNG or larger than 8 MiB'); continue; }\n  const width = buf.readUInt32BE(16), height = buf.readUInt32BE(20);\n  if (!width || !height || width > 30000 || height > 30000) { bad('Invalid PNG dimensions'); continue; }\n  let off = 8, chunks = 0, idat = false, end = false;\n  while (off + 12 <= buf.length && chunks++ < 10000) {\n    const size = buf.readUInt32BE(off), type = buf.toString('ascii', off + 4, off + 8), next = off + 12 + size;\n    if (next > buf.length) break;\n    if (type === 'IDAT') idat = true;\n    if (type === 'IEND') { end = size === 0 && next === buf.length; break; }\n    off = next;\n  }\n  if (!idat || !end) { bad('PNG is truncated'); continue; }\n  it.binary.data.mimeType = 'image/png';\n  // A file name no other upload has used (run number + screenshot number): the help centre fails when it has to\n  // rename a clashing name while another upload is in progress\n  it.binary.data.fileName = 'guide-' + String($execution.id).replace(/[^0-9]/g, '') + '-' + $('Screenshots to upload').all()[i].json.index + '.png';\n  out.push({ json: { valid: true, width, height }, binary: it.binary, pairedItem: { item: i } });\n}\nreturn out;\n"
-      }
-    },
-    {
-      "id": "13708a40-9da3-43e1-96f7-6a77d000b07a",
-      "name": "Upload screenshot",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.3,
-      "retryOnFail": false,
-      "onError": "continueRegularOutput",
-      "position": [
-        7632,
-        1024
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "https://YOUR_HELP_CENTRE_HOST/api/media?workspace=39",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "contentType": "multipart-form-data",
-        "bodyParameters": {
-          "parameters": [
-            {
-              "parameterType": "formBinaryData",
-              "name": "file",
-              "inputDataFieldName": "data"
-            },
-            {
-              "name": "_payload",
-              "value": "={{ JSON.stringify({workspace:39,alt: $('Screenshots to upload').item.json.description}) }}"
-            }
-          ]
-        },
-        "options": {
-          "redirect": {
-            "redirect": {
-              "followRedirects": false
-            }
-          },
-          "response": {
-            "response": {
-              "fullResponse": true,
-              "neverError": true,
-              "responseFormat": "text"
-            }
-          },
-          "pagination": {
-            "pagination": {
-              "paginationMode": "off"
-            }
-          },
-          "timeout": 45000,
-          "sendCredentialsOnCrossOriginRedirect": false,
-          "batching": {
-            "batch": {
-              "batchSize": 1,
-              "batchInterval": 1500
-            }
-          }
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "YOUR_CREDENTIAL_ID",
-          "name": "Hyperzod Guide Editor Pilot"
-        }
       }
     },
     {
@@ -1306,7 +1184,7 @@
         1024
       ],
       "parameters": {
-        "jsCode": "// Final outcome per \"Screenshot needed\" line: an uploaded image, or the reason it stays a note.\nconst prep = $('Prepare editor input').first().json;\nlet todo = [], checks = [], uploads = [];\ntry { todo = $('Screenshots to upload').all().filter(x => !x.json.none); } catch (_) { throw new Error('SCREENSHOTS: upload list did not run'); }\nif (todo.length) {\n  try { checks = $('Check screenshot PNG').all(); uploads = $('Upload screenshot').all(); } catch (_) { throw new Error('SCREENSHOTS: download/upload did not run'); }\n  if (checks.length !== todo.length || uploads.length !== todo.length) throw new Error('SCREENSHOTS: upload results do not line up');\n}\nconst shots = prep.shots.map(s => {\n  const k = todo.findIndex(x => x.json.index === s.index);\n  if (k < 0) return { ...s, available: false };\n  const c = checks[k].json;\n  if (!c.valid) return { ...s, available: false, reason: c.reason };\n  const r = uploads[k].json || {};\n  let b = r.body ?? r.data;\n  if (typeof b === 'string') { try { b = JSON.parse(b); } catch (_) { b = null; } }\n  const d = b?.doc, ws = d?.workspace && typeof d.workspace === 'object' ? d.workspace.id : d?.workspace;\n  let path = typeof d?.url === 'string' ? d.url.replace(/^https:\\/\\/help\\.hyperzod\\.com/, '') : '';\n  if (!Number.isInteger(r.statusCode) || r.statusCode < 200 || r.statusCode >= 300 || !Number.isSafeInteger(d?.id) || d.id < 1 || (ws !== 39 && ws !== '39') ||\n      d.width !== c.width || d.height !== c.height || !/^\\/api\\/media\\/file\\/[A-Za-z0-9._-]+(?:\\?workspace=39)?$/.test(path)) {\n    return { ...s, available: false, reason: 'Upload to the help centre failed' + (r.error ? '' : ' or returned an unexpected result') + '; an orphan image may need deleting in workspace 39' };\n  }\n  path = path.split('?')[0] + '?workspace=39';\n  return { ...s, available: true, media: { id: d.id, width: d.width, height: d.height, src: path } };\n});\nif (new Set(shots.filter(s => s.available).map(s => s.media.id)).size !== shots.filter(s => s.available).length) throw new Error('SCREENSHOTS: duplicate media IDs');\nreturn [{ json: { shots, screenshot_task_id: prep.screenshot_task_id, screenshot_reason: prep.screenshot_reason }, pairedItem: { item: 0 } }];\n"
+        "jsCode": "// No picture is there yet when the draft is saved: each one starts as a \"Screenshot needed\" note.\nconst prep = $('Prepare editor input').first().json;\nreturn [{ json: { shots: prep.shots.map(s => ({ ...s, available: false })), screenshot_task_id: null, screenshot_reason: prep.screenshot_reason }, pairedItem: { item: 0 } }];\n"
       }
     },
     {
@@ -1319,7 +1197,7 @@
         0
       ],
       "parameters": {
-        "content": "## Guide Builder — how it works\n1. **/createguide** in Slack (PR links + optional note) → instant private reply.\n2. **Fetch** every PR in full: diff, changed files, commits. Files that don't match are re-fetched; anything unreadable is flagged.\n3. **Analyse** each PR with DeepSeek (complete diff each), then merge every finding.\n4. **Write** the guide: house style (Dialer, Order Type Scheduler, Kiosk), up to 20 📸 screenshot lines.\n5. **Fact-check** each section against only its linked code, plus one omissions check.\n6. **Test-store setup + screenshots** by the GitHub runner (it first switches the feature on and creates test data from the guide's own steps, listed in the reviewer notes) (YOUR_GITHUB_OWNER/YOUR_SHOTS_REPO, Playwright + DeepSeek Flash) on the test store: admin and merchant panels; ordering site/apps stay placeholders; 75 min limit.\n7. **Draft** saved unpublished in YOUR_HELP_CENTRE_HOST workspace 39, Reviewer notes at the end.\n8. **Slack** summary to #user-guide. Failures → *Guide Builder — Error Alerts*.\n\nSettings (test login, Slack address): data table **guide_pilot_settings**. Never publishes.",
+        "content": "## Guide Builder — how it works\n1. **/createguide** in Slack (PR links + optional note) → instant private reply.\n2. **Fetch** every PR in full: diff, changed files, commits. Files that don't match are re-fetched; anything unreadable is flagged.\n3. **Analyse** each PR with DeepSeek (complete diff each), then merge every finding.\n4. **Write** the guide: house style (Dialer, Order Type Scheduler, Kiosk), up to 20 📸 screenshot lines.\n5. **Fact-check** each section against only its linked code, plus one omissions check.\n6. **Draft first**: saved unpublished in YOUR_HELP_CENTRE_HOST workspace 39 with Reviewer notes at the end; every picture starts as a \"Screenshot needed\" note. Slack gets the link straight away.\n7. **Pictures after that**: the GitHub runner (YOUR_GITHUB_OWNER/YOUR_SHOTS_REPO) uses the feature on the test store and sends them to *Guide Builder — Add pictures*, which swaps the notes for the pictures and posts \"Pictures finished\".\n8. *Guide Builder — Watch a run* tells #user-guide if a run dies silently; ordinary failures → *Guide Builder — Error Alerts*.\n\nSettings (test login, Slack address): data table **guide_pilot_settings**. Never publishes.",
         "height": 400,
         "width": 900,
         "color": 4
@@ -1444,9 +1322,10 @@
       "name": "Shots: start GitHub run",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.3,
+      "onError": "continueRegularOutput",
       "position": [
-        2032,
-        864
+        9648,
+        900
       ],
       "parameters": {
         "method": "POST",
@@ -1472,7 +1351,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ event_type: 'guide-shots', client_payload: { job: $json.shots_job, resume_url: $execution.resumeUrl, token: $json.run_token } }) }}",
+        "jsonBody": "={{ JSON.stringify({ event_type: 'guide-shots', client_payload: { job: $('SS build feature plan').first().json.shots_job, resume_url: 'https://YOUR_N8N_HOST/webhook/guide-pictures-YOUR_SECRET', token: $('SS build feature plan').first().json.run_token, guide_run: String($execution.id) } }) }}",
         "options": {
           "redirect": {
             "redirect": {
@@ -1502,8 +1381,8 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
       "position": [
-        2256,
-        864
+        9872,
+        900
       ],
       "parameters": {
         "conditions": {
@@ -1528,51 +1407,6 @@
         },
         "looseTypeValidation": true,
         "options": {}
-      }
-    },
-    {
-      "id": "f68c47cf-5e5f-4ae7-a059-15640c20d18b",
-      "name": "Shots: wait for results",
-      "type": "n8n-nodes-base.wait",
-      "typeVersion": 1.1,
-      "position": [
-        2704,
-        784
-      ],
-      "parameters": {
-        "resume": "webhook",
-        "httpMethod": "POST",
-        "limitWaitTime": true,
-        "limitType": "afterTimeInterval",
-        "resumeAmount": 75,
-        "resumeUnit": "minutes",
-        "options": {}
-      }
-    },
-    {
-      "id": "871af178-f7ec-4476-85eb-82b8fb3687f9",
-      "name": "Shots: read results",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [
-        5840,
-        1248
-      ],
-      "parameters": {
-        "jsCode": "// Reads what the GitHub screenshot run sent back: one row per planned screenshot; anything missing becomes \"not captured\".\n// The PNGs themselves stay on the Wait node and are loaded one by one in \"Load screenshot\".\nconst p = $('SS build feature plan').first().json;\nconst body = $input.first().json?.body;\nconst r = body && typeof body === 'object' ? body : {};\n// Setup memory to save: the runner's updated list, or the previous one unchanged when the run sent none\nlet prevMemory = '[]'; try { const row = $('Get setup memory').all().find(x => x.json && x.json.key === 'memory'); if (row && typeof row.json.value === 'string') prevMemory = row.json.value; } catch (e) {}\nconst okToken = r.token === p.run_token;\nconst memList = okToken && Array.isArray(r.setup_memory) ? r.setup_memory.filter(m => m && typeof m === 'object' && m.setting).slice(0, 30).map(m => ({ setting: String(m.setting).slice(0, 300), result: String(m.result || '').slice(0, 300), page: String(m.page || '').slice(0, 200), checked: String(m.checked || '').slice(0, 10) })) : null;\nconst setup_memory_json = memList ? JSON.stringify(memList) : prevMemory;\nconst num = v => Number.isFinite(Number(v)) ? Math.max(0, Math.round(Number(v))) : 0;\nconst usage = {}; if (okToken && r.usage && typeof r.usage === 'object') for (const [m, u] of Object.entries(r.usage).slice(0, 6)) if (u && typeof u === 'object') usage[String(m).slice(0, 40)] = { calls: num(u.calls), prompt_tokens: num(u.prompt_tokens), cache_hit_tokens: num(u.cache_hit_tokens), completion_tokens: num(u.completion_tokens) };\nif (r.token !== p.run_token) {\n  const reason = r.token ? 'Screenshot results failed the security check' : 'The screenshot run did not report back within 75 minutes';\n  return [{ json: { screenshot_task_id: null, screenshots: [], reason, setup: null, usage, setup_memory_json, remembered: 0, setup_minutes: null }, pairedItem: { item: 0 } }];\n}\n// What the runner set up on the test store before shooting (shown in the reviewer notes)\nconst prep = r.prep && typeof r.prep === 'object' ? r.prep : null;\nconst setup = prep ? { tasks: (Array.isArray(prep.tasks) ? prep.tasks : []).slice(0, 10).map(t => ({ task: String(t?.task || '').slice(0, 300), status: String(t?.status || ''), summary: String(t?.summary || '').slice(0, 300) })),\n  orders: (Array.isArray(prep.orders) ? prep.orders : []).slice(0, 5).map(String) } : null;\nconst got = Array.isArray(r.shots) ? r.shots : [];\nconst screenshots = p.screenshot_plan.targets.map(t => {\n  const s = got.find(x => x && x.id === t.id);\n  const ok = s && s.captured === true && typeof s.png_b64 === 'string' && s.png_b64.length > 100 && s.png_b64.length < 11200000;\n  const note = t.panel === 'other' ? 'Ordering website and app screenshots are added by hand for now' : (s && s.note) || r.problem || 'Not captured';\n  return ok ? { target: t.id, captured: true, attachment_url: 'pw:' + t.id, note: String(s.caption || '').slice(0, 200) }\n            : { target: t.id, captured: false, attachment_url: null, note: String(note).slice(0, 300) };\n});\nreturn [{ json: { screenshot_task_id: 'github-run-' + String(r.run_id || '').replace(/[^0-9]/g, ''), screenshots, reason: r.problem || null, minutes: r.minutes ?? null, setup, usage, setup_memory_json, remembered: prep ? num(prep.remembered) : 0, setup_minutes: prep && Number.isFinite(Number(prep.minutes)) ? Number(prep.minutes) : null,\n  new_screens: Array.isArray(r.new_screens) ? r.new_screens.filter(x => x && typeof x === 'object').slice(0, 20) : [] }, pairedItem: { item: 0 } }];\n"
-      }
-    },
-    {
-      "id": "c743bdfd-abb2-4577-a0de-36d76bbb6508",
-      "name": "Load screenshot",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [
-        7184,
-        1024
-      ],
-      "parameters": {
-        "jsCode": "// Turns each captured screenshot (sent back by the GitHub run as base64) into a PNG file for \"Check screenshot PNG\".\nconst res = $('Shots: wait for results').first().json?.body || {};\nconst got = Array.isArray(res.shots) ? res.shots : [];\nconst items = $input.all(), out = [];\n// A unique file name per screenshot: the help centre fails when several uploads share one name\nconst slug = String($('Prepare editor input').first().json.slug || 'guide').replace(/[^a-z0-9-]/gi, '').slice(0, 60);\nfor (let i = 0; i < items.length; i++) {\n  const id = String(items[i].json.url || '').replace(/^pw:/, '');\n  const s = got.find(x => x && x.id === id);\n  if (!s || typeof s.png_b64 !== 'string') { out.push({ json: { statusCode: 404 }, pairedItem: { item: i } }); continue; }\n  const data = await this.helpers.prepareBinaryData(Buffer.from(s.png_b64, 'base64'), slug + '-' + id.replace(/[^a-z0-9_]/gi, '') + '.png', 'image/png');\n  out.push({ json: { statusCode: 200 }, binary: { data }, pairedItem: { item: i } });\n}\nreturn out;\n"
       }
     },
     {
@@ -1677,54 +1511,14 @@
       }
     },
     {
-      "id": "c50c0038-4a30-4168-aeeb-f6db16d9f284",
-      "name": "Save setup memory",
-      "type": "n8n-nodes-base.dataTable",
-      "typeVersion": 1.1,
-      "onError": "continueRegularOutput",
-      "position": [
-        6064,
-        1472
-      ],
-      "parameters": {
-        "resource": "row",
-        "operation": "upsert",
-        "dataTableId": {
-          "__rl": true,
-          "value": "YOUR_TABLE_GUIDE_SETUP_MEMORY",
-          "mode": "id"
-        },
-        "matchType": "allConditions",
-        "filters": {
-          "conditions": [
-            {
-              "keyName": "key",
-              "condition": "eq",
-              "keyValue": "memory"
-            }
-          ]
-        },
-        "columns": {
-          "mappingMode": "defineBelow",
-          "value": {
-            "key": "memory",
-            "value": "={{ $json.setup_memory_json }}"
-          },
-          "matchingColumns": [],
-          "schema": []
-        },
-        "options": {}
-      }
-    },
-    {
       "id": "51f18a87-728b-4d28-870a-1e4f37c25f8c",
       "name": "Log run cost",
       "type": "n8n-nodes-base.dataTable",
       "typeVersion": 1.1,
       "onError": "continueRegularOutput",
       "position": [
-        9424,
-        1248
+        11200,
+        700
       ],
       "parameters": {
         "resource": "row",
@@ -1790,53 +1584,6 @@
       ],
       "parameters": {
         "jsCode": "// Picks the screens of the admin / merchant panel map (table panel_map) that match this feature: how to reach each one,\n// whether it opens in a new tab or inside the page builder, and what is on it. Used by the writer and the screenshot run.\nconst rows = $input.all().map(r => r.json).filter(r => r && r.menu_path);\n// Which app the feature lives in comes from its code repositories, never from the feature's name: the Autozod dashboard\n// (repository autozod, opened from the AUTOZOD card in the Admin Panel menu) has screens with the same names as the Admin Panel's.\nconst REPOS = ($('Parse Slack command').first().json.prs || []).map(p => String(p.repo || '').toLowerCase());\nconst AUTOZOD_REPO = /^autozod(-agent-client)?$/, PANEL_REPO = /^hyperzod-ui-tenant-admin$|^hyperzod-ui-merchant|ui-page-builder|^page-builder$/;\nconst app = REPOS.some(r => AUTOZOD_REPO.test(r)) && !REPOS.some(r => PANEL_REPO.test(r)) ? 'autozod' : 'panel';\nconst latestOf = {}; for (const r of rows) { const p = String(r.panel || 'admin'), v = String(r.map_version || ''); if (v > (latestOf[p] || '')) latestOf[p] = v; }\nconst latest = Object.entries(latestOf).map(([p, v]) => p + ' ' + v).sort().join(', ');\nconst all_screens = rows.filter(r => String(r.map_version || '') === latestOf[String(r.panel || 'admin')]);\nconst inApp = r => (app === 'autozod') === (String(r.panel || '') === 'autozod');\nconst screens = all_screens;\nconst cmd = $('Parse Slack command').first().json;\nconst a = $('Parse and validate analysis').first().json.analysis || {};\nconst STOP = new Set('the and for with from that this your you are can will into page pages screen screens settings setting option options button new add show shows user users admin panel merchant merchants feature guide when what which where have has not use used using its their them then than also each all any more only other some such these those there here about after before over under via per order orders created updated deleted edited enter name names save saved delete cancel cancelled completed pending status click select text input field fields list icon pencil value values default enabled disabled'.split(' '));\nconst words = s => String(s || '').toLowerCase().match(/[a-z][a-z0-9&'-]{2,}/g) || [];\nconst terms = new Map();\nconst add = (s, w) => { for (const t of words(s)) if (!STOP.has(t)) terms.set(t, Math.max(terms.get(t) || 0, w)); };\nadd(a.feature, 3); add(cmd.context_hint, 3);\nconst labels = (Array.isArray(a.ui_labels) ? a.ui_labels : []).map(l => String(l && l.label || '').trim()).filter(l => l.length >= 3 && l.length <= 60);\nfor (const l of labels) add(l, 2);\nfor (const f of (Array.isArray(a.flows) ? a.flows : []).slice(0, 12)) add(f, 1);\nadd(String(cmd.update_article || '').replace(/-/g, ' '), 2);\n// the code's own repositories name the screen area (ui-page-builder -> page builder, autozod -> autozod)\nfor (const p of (cmd.prs || [])) add(String(p.repo || '').replace(/^hyperzod-|^ui-|-ui-|-service$|-svc$/g, ' ').replace(/-/g, ' '), 2);      // updating a published guide: its address words (e.g. add elements upload assets)\n// Rare words count more than words found on many screens (custom, name, section...); phrases of the feature's own labels count most\n// the map's own words for how a screen is reached (\"edit an item (pencil icon in its row)\") are not about the feature\nconst hayOf = r => (String(r.menu_path).replace(/(?:edit|view|open) an item(?: \\([^)]*\\))?/g, ' ') + ' ' + (r.opens || '') + ' ' + r.contents).toLowerCase();\nconst HAY = screens.map(hayOf);\nconst idf = t => { const df = HAY.filter(h => h.includes(t)).length; return df ? Math.log(1 + screens.length / df) : 0; };\nconst W = new Map([...terms].map(([t, w]) => [t, w * idf(t)]));\nconst scored0 = screens.map((r, i) => {\n  const hay = HAY[i]; let score = 0;\n  for (const [t, w] of W) if (hay.includes(t)) score += w;\n  for (const l of labels) if (l.includes(' ') && hay.includes(l.toLowerCase())) score += 6;\n  return { r, score: Math.round(score * 10) / 10 };\n}).sort((x, y) => y.score - x.score);\nconst top = scored0.length ? scored0[0].score : 0;\nconst top_in = Math.max(0, ...scored0.filter(x => inApp(x.r)).map(x => x.score));\nconst scored = scored0.filter(x => inApp(x.r) && x.score >= 5 && x.score >= top_in * 0.55).slice(0, 6);\n// Screens of the OTHER app that look like this feature (same words, e.g. Reviews): named so nobody writes about or photographs them by mistake\n// a look-alike is a screen of the other app whose own name uses the feature's words (Admin Panel > Analytics > Reviews for Autozod reviews)\nconst ownName = r => String(r.menu_path).replace(/ > (?:edit|view|open) an item.*$/, '').split(' > ').pop().toLowerCase();\nconst NAMEW = [...terms].filter(([t, w]) => w >= 3 && !/^(autozod|delivery|deliveries|dashboard|app)$/.test(t)).map(([t]) => t);   // the feature's own name words, not the app's\nconst look_alikes = app === 'autozod' ? scored0.filter(x => !inApp(x.r) && NAMEW.some(t => words(ownName(x.r)).includes(t))).slice(0, 4).map(x => x.r.menu_path) : [];\nconst panel_screens = scored.map(({ r }) => ({ where: r.menu_path, address: r.path, opens: r.opens || undefined, on_screen: String(r.contents || '').slice(0, 900) }));\nreturn [{ json: { app, look_alikes, panel_screens, map_version: latest, picked: scored.map(x => x.r.menu_path + ' (' + x.score + ')') }, pairedItem: { item: 0 } }];"
-      }
-    },
-    {
-      "id": "1d06348d-5304-47cb-a84d-e3598bfd3b50",
-      "name": "New screens for the panel map",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [
-        6064,
-        1692
-      ],
-      "parameters": {
-        "jsCode": "// Screens the walk-through visited that the panel map did not have yet (a new feature's pages). They are added under each\n// panel's newest map version, so the map grows with every new feature without a full re-map. Menu path = the closest known\n// parent screen's menu path + the new page's own title.\nconst r = $('Shots: read results').first().json;\nlet fromExplore = []; try { if ($('Explore: read notes').isExecuted) fromExplore = $('Explore: read notes').first().json.new_screens || []; } catch (e) { fromExplore = []; }\nconst rows = (Array.isArray(r.new_screens) ? r.new_screens : []).concat(fromExplore);\nif (!rows.length) return [];\nconst existing = $('Get panel map').all().map(x => x.json).filter(e => e && e.path);\nconst latestOf = {}; for (const e of existing) { const p = String(e.panel || 'admin'), v = String(e.map_version || ''); if (v > (latestOf[p] || '')) latestOf[p] = v; }\nconst current = existing.filter(e => String(e.map_version || '') === latestOf[String(e.panel || 'admin')]);\nconst keyOf = p => String(p || '').split('?')[0].replace(/\\/+$/, '') || '/';\nconst have = new Set(current.map(e => keyOf(e.path)));\nconst out = [], seen = new Set();\nfor (const x of rows.slice(0, 40)) {\n  const panel = ['admin', 'merchant', 'theme', 'autozod'].includes(x.panel) ? x.panel : 'admin';\n  const path = String(x.path || '').slice(0, 200), key = keyOf(path);\n  if (!path.startsWith('/') || have.has(key) || seen.has(key) || !latestOf[panel]) continue;\n  seen.add(key);\n  const title = String(x.menu_path || '').split(' > ').pop().trim();\n  const parent = current.filter(e => String(e.panel || 'admin') === panel && keyOf(e.path) !== '/' && key.startsWith(keyOf(e.path) + '/') && !/ > (edit|view|open) an item/.test(String(e.menu_path)))\n    .sort((a, b) => keyOf(b.path).length - keyOf(a.path).length || String(a.menu_path).length - String(b.menu_path).length)[0];\n  const menu_path = parent && title ? String(parent.menu_path) + ' > ' + title : String(x.menu_path || '');\n  out.push({ json: { map_version: latestOf[panel], panel, menu_path: menu_path.slice(0, 300), path, opens: String(x.opens || '').slice(0, 200), contents: String(x.contents || '').slice(0, 1800) } });\n}\nreturn out;\n"
-      }
-    },
-    {
-      "id": "ef3fa514-601c-402d-b525-df7ab8dbc8c2",
-      "name": "Add new screens to panel map",
-      "type": "n8n-nodes-base.dataTable",
-      "typeVersion": 1.1,
-      "onError": "continueRegularOutput",
-      "position": [
-        6304,
-        1692
-      ],
-      "parameters": {
-        "resource": "row",
-        "operation": "insert",
-        "dataTableId": {
-          "__rl": true,
-          "value": "YOUR_TABLE_PANEL_MAP",
-          "mode": "id"
-        },
-        "columns": {
-          "mappingMode": "defineBelow",
-          "value": {
-            "map_version": "={{ $json.map_version }}",
-            "panel": "={{ $json.panel }}",
-            "menu_path": "={{ $json.menu_path }}",
-            "path": "={{ $json.path }}",
-            "opens": "={{ $json.opens }}",
-            "contents": "={{ $json.contents }}"
-          },
-          "matchingColumns": [],
-          "schema": []
-        },
-        "options": {}
       }
     },
     {
@@ -2272,8 +2019,8 @@
       "typeVersion": 1.1,
       "onError": "continueRegularOutput",
       "position": [
-        -132,
-        860
+        60,
+        560
       ],
       "parameters": {
         "resource": "row",
@@ -2312,8 +2059,8 @@
       "typeVersion": 1.1,
       "onError": "continueRegularOutput",
       "position": [
-        9424,
-        1440
+        11200,
+        790
       ],
       "parameters": {
         "resource": "row",
@@ -2337,7 +2084,7 @@
           "mappingMode": "defineBelow",
           "value": {
             "key": "run_lock",
-            "value": ""
+            "value": "={{ $json.pictures_started ? $('Decide run lock').first().json.lock_value : '' }}"
           },
           "matchingColumns": [],
           "schema": []
@@ -2351,8 +2098,8 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        2420,
-        980
+        10096,
+        900
       ],
       "parameters": {
         "jsCode": "// Give GitHub a few seconds to create the run before checking it exists. A Code-node pause, not a Wait node: a Wait saves\n// and reloads the whole run, which is heavy for very large features.\nconst t0 = Date.now();\ntry { await new Promise(r => setTimeout(r, 25000)); } catch (e) {}\nconst paused_ms = Date.now() - t0;\nreturn $input.all().map(i => ({ json: { ...i.json, paused_ms } }));\n"
@@ -2363,9 +2110,10 @@
       "name": "Shots: list GitHub runs",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.3,
+      "onError": "continueRegularOutput",
       "position": [
-        2560,
-        980
+        10320,
+        900
       ],
       "parameters": {
         "method": "GET",
@@ -2413,45 +2161,11 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        2700,
-        980
+        10544,
+        900
       ],
       "parameters": {
         "jsCode": "// Confirm a GitHub Actions run was really created by our dispatch. Only short-circuit on a CONFIDENT 'no run';\n// on any uncertainty (API error, unexpected shape) proceed to wait, exactly as before.\nconst r = $input.first().json || {};\nlet body = r.body;\nif (typeof body === 'string') { try { body = JSON.parse(body); } catch (e) { body = null; } }\nlet run_confirmed = true;\nif (r.statusCode === 200 && body && Array.isArray(body.workflow_runs)) {\n  const now = Date.now();\n  // A 'no run' verdict is only trusted when the pause really waited (else GitHub may not have created the run yet)\n  let paused = 0; try { paused = Number($('Shots: settle').first().json.paused_ms) || 0; } catch (e) {}\n  if (paused >= 15000) run_confirmed = body.workflow_runs.some(w => w && w.event === 'repository_dispatch' && w.created_at && (now - Date.parse(w.created_at)) < 6 * 60000);\n}\nreturn [{ json: { run_confirmed, statusCode: r.statusCode } }];\n"
-      }
-    },
-    {
-      "id": "55fcf988-06e1-4bee-81bd-3fa88d49428b",
-      "name": "Shots run confirmed?",
-      "type": "n8n-nodes-base.if",
-      "typeVersion": 2.2,
-      "position": [
-        2840,
-        980
-      ],
-      "parameters": {
-        "conditions": {
-          "options": {
-            "version": 2,
-            "leftValue": "",
-            "caseSensitive": true,
-            "typeValidation": "strict"
-          },
-          "conditions": [
-            {
-              "id": "shotsrun01",
-              "leftValue": "={{ $json.run_confirmed }}",
-              "rightValue": "",
-              "operator": {
-                "type": "boolean",
-                "operation": "true",
-                "singleValue": true
-              }
-            }
-          ],
-          "combinator": "and"
-        },
-        "options": {}
       }
     },
     {
@@ -2791,7 +2505,218 @@
         780
       ],
       "parameters": {
-        "jsCode": "// Progress note to the person who typed /createguide: only they see it. Slack's reply address works for 30 minutes and up to 5\n// messages, so a late note may not arrive; that never affects the run.\nconst cmd = $('Parse Slack command').first().json;\nconst url = String(cmd.response_url || '');\nif (/^https:\\/\\/hooks\\.slack\\.com\\//.test(url)) {\n  let text = ''; try { text = ':camera: Step 3 of 4 done: guide written (' + $('Parse fact-check and finalize review').first().json.fact_check_summary.line + '). Now setting up the test store and taking screenshots; the draft link follows in #user-guide.'; } catch (e) { text = \"Step 3 of 4 done\"; }\n  try { await this.helpers.httpRequest({ method: 'POST', url, json: true, body: { response_type: 'ephemeral', replace_original: false, text }, timeout: 10000 }); } catch (e) {}\n}\nreturn [{ json: { pinged: true } }];\n"
+        "jsCode": "// Progress note to the person who typed /createguide: only they see it. Slack's reply address works for 30 minutes and up to 5\n// messages, so a late note may not arrive; that never affects the run.\nconst cmd = $('Parse Slack command').first().json;\nconst url = String(cmd.response_url || '');\nif (/^https:\\/\\/hooks\\.slack\\.com\\//.test(url)) {\n  let text = ''; try { text = ':camera: Step 3 of 4 done: guide written (' + $('Parse fact-check and finalize review').first().json.fact_check_summary.line + '). Saving the draft now; the link follows in #user-guide in a minute or two, and the pictures are added after that.'; } catch (e) { text = \"Step 3 of 4 done\"; }\n  try { await this.helpers.httpRequest({ method: 'POST', url, json: true, body: { response_type: 'ephemeral', replace_original: false, text }, timeout: 10000 }); } catch (e) {}\n}\nreturn [{ json: { pinged: true } }];\n"
+      }
+    },
+    {
+      "id": "dcdf72dd-c409-5a74-ad2b-cf59d484ae0c",
+      "name": "Start guide record",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "onError": "continueRegularOutput",
+      "position": [
+        60,
+        700
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "insert",
+        "dataTableId": {
+          "__rl": true,
+          "value": "YOUR_TABLE_GUIDE_RUNS",
+          "mode": "id"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "execution_id": "={{ String($execution.id) }}",
+            "started_at": "={{ new Date().toISOString() }}",
+            "updated_at": "={{ new Date().toISOString() }}",
+            "stage": "writing"
+          },
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "58d30cf0-d7c2-527c-bf37-4ef99732eda0",
+      "name": "Watch this run",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "onError": "continueRegularOutput",
+      "position": [
+        60,
+        840
+      ],
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "YOUR_WORKFLOW_ID_WATCH_RUN",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "guide_run": "={{ String($execution.id) }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "guide_run",
+              "displayName": "guide_run",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            }
+          ]
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      }
+    },
+    {
+      "id": "61bb9cab-0a70-5eb5-a813-6768fa1bf225",
+      "name": "Save guide text",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput",
+      "position": [
+        1140,
+        928
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "upsert",
+        "dataTableId": {
+          "__rl": true,
+          "value": "YOUR_TABLE_GUIDE_RUNS",
+          "mode": "id"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "execution_id": "={{ String($execution.id) }}",
+            "stage": "written",
+            "updated_at": "={{ new Date().toISOString() }}",
+            "title": "={{ (/^# (.+)$/m.exec($json.reader_facing_markdown) || [])[1] || 'Guide' }}",
+            "guide_text": "={{ $json.reader_facing_markdown }}",
+            "reviewer_notes": "={{ $json.reviewer_checks_markdown }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {},
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "execution_id",
+              "condition": "eq",
+              "keyValue": "={{ String($execution.id) }}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "bf789a7d-fae1-5dc0-a978-e3654682bc6f",
+      "name": "Save draft link",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput",
+      "position": [
+        9200,
+        1024
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "upsert",
+        "dataTableId": {
+          "__rl": true,
+          "value": "YOUR_TABLE_GUIDE_RUNS",
+          "mode": "id"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "execution_id": "={{ String($execution.id) }}",
+            "stage": "pictures",
+            "updated_at": "={{ new Date().toISOString() }}",
+            "title": "={{ $('Compose pilot draft').first().json.request.title }}",
+            "article_id": "={{ String($json.article_id) }}",
+            "token": "={{ $('SS build feature plan').first().json.run_token || '' }}",
+            "slots": "={{ JSON.stringify($('Compose pilot draft').first().json.picture_slots) }}",
+            "guide_text": "",
+            "reviewer_notes": ""
+          },
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {},
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "execution_id",
+              "condition": "eq",
+              "keyValue": "={{ String($execution.id) }}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "c48db6bc-1ca1-54e5-ba15-a71fbf8365e9",
+      "name": "Close guide record",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "onError": "continueRegularOutput",
+      "position": [
+        11200,
+        880
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "value": "YOUR_TABLE_GUIDE_RUNS",
+          "mode": "id"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "stage": "={{ $json.pictures_started ? 'pictures' : 'done' }}",
+            "updated_at": "={{ new Date().toISOString() }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {},
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "execution_id",
+              "condition": "eq",
+              "keyValue": "={{ String($execution.id) }}"
+            }
+          ]
+        }
       }
     }
   ],
@@ -2904,7 +2829,7 @@
       "main": [
         [
           {
-            "node": "Screenshots to upload",
+            "node": "Collect screenshot results",
             "type": "main",
             "index": 0
           }
@@ -2961,6 +2886,11 @@
             "node": "Clear run lock",
             "type": "main",
             "index": 0
+          },
+          {
+            "node": "Close guide record",
+            "type": "main",
+            "index": 0
           }
         ]
       ]
@@ -3009,7 +2939,7 @@
       "main": [
         [
           {
-            "node": "Prepare Slack review",
+            "node": "Save draft link",
             "type": "main",
             "index": 0
           }
@@ -3031,12 +2961,7 @@
       "main": [
         [
           {
-            "node": "Ping: written",
-            "type": "main",
-            "index": 0
-          },
-          {
-            "node": "Get pilot settings",
+            "node": "Save guide text",
             "type": "main",
             "index": 0
           }
@@ -3047,7 +2972,7 @@
       "main": [
         [
           {
-            "node": "Screenshots planned?",
+            "node": "SS screenshots unavailable",
             "type": "main",
             "index": 0
           }
@@ -3328,7 +3253,7 @@
         ],
         [
           {
-            "node": "SS screenshots unavailable",
+            "node": "Prepare Slack review",
             "type": "main",
             "index": 0
           }
@@ -3340,57 +3265,6 @@
         [
           {
             "node": "Prepare editor input",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Screenshots to upload": {
-      "main": [
-        [
-          {
-            "node": "Any screenshots to upload?",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Any screenshots to upload?": {
-      "main": [
-        [
-          {
-            "node": "Load screenshot",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Collect screenshot results",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Check screenshot PNG": {
-      "main": [
-        [
-          {
-            "node": "Upload screenshot",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Upload screenshot": {
-      "main": [
-        [
-          {
-            "node": "Collect screenshot results",
             "type": "main",
             "index": 0
           }
@@ -3492,50 +3366,7 @@
         ],
         [
           {
-            "node": "SS screenshots unavailable",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Shots: wait for results": {
-      "main": [
-        [
-          {
-            "node": "Shots: read results",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Shots: read results": {
-      "main": [
-        [
-          {
-            "node": "Prepare editor input",
-            "type": "main",
-            "index": 0
-          },
-          {
-            "node": "Save setup memory",
-            "type": "main",
-            "index": 0
-          },
-          {
-            "node": "New screens for the panel map",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Load screenshot": {
-      "main": [
-        [
-          {
-            "node": "Check screenshot PNG",
+            "node": "Prepare Slack review",
             "type": "main",
             "index": 0
           }
@@ -3609,17 +3440,6 @@
         [
           {
             "node": "Explore: build brief request",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "New screens for the panel map": {
-      "main": [
-        [
-          {
-            "node": "Add new screens to panel map",
             "type": "main",
             "index": 0
           }
@@ -3825,6 +3645,16 @@
             "node": "Set run lock",
             "type": "main",
             "index": 0
+          },
+          {
+            "node": "Start guide record",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Watch this run",
+            "type": "main",
+            "index": 0
           }
         ]
       ]
@@ -3855,25 +3685,7 @@
       "main": [
         [
           {
-            "node": "Shots run confirmed?",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Shots run confirmed?": {
-      "main": [
-        [
-          {
-            "node": "Shots: wait for results",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "SS screenshots unavailable",
+            "node": "Prepare Slack review",
             "type": "main",
             "index": 0
           }
@@ -4016,6 +3828,33 @@
         [
           {
             "node": "Check plain language",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save guide text": {
+      "main": [
+        [
+          {
+            "node": "Ping: written",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Get pilot settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save draft link": {
+      "main": [
+        [
+          {
+            "node": "Screenshots planned?",
             "type": "main",
             "index": 0
           }
