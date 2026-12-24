@@ -45,7 +45,7 @@
         0
       ],
       "parameters": {
-        "jsCode": "// One Slack alert per failed guide-builder run: the step that failed, the error and a link to the run\nconst e = $('Error Trigger').first().json;\nconst settings = Object.fromEntries($('Get pilot settings').all().filter(r => r.json && r.json.key).map(r => [r.json.key, r.json.value]));\nconst url = settings.slack_webhook_url;\nif (typeof url !== 'string' || !url.startsWith('https://hooks.slack.com/')) throw new Error('Slack address missing from the guide_pilot_settings data table');\nconst ex = e.execution || {};\nconst msg = String(ex.error?.message || 'Unknown error').replace(/\\s+/g, ' ').slice(0, 400);\n// What is safe: a draft in the editor, or the written text in the guide_runs table\nconst rec = $('Get guide record').all().map(r => r.json || {}).find(r => r.execution_id && String(r.execution_id) === String(ex.id)) || {};\nconst safe = rec.article_id ? '\\n:white_check_mark: The guide is safe in the editor: <https://YOUR_HELP_CENTRE_HOST/editor?workspace=39&id=' + Number(rec.article_id) + '|open the draft>'\n  : rec.guide_text ? '\\n:white_check_mark: The guide was already written and its text is kept (data table guide_runs, run ' + ex.id + '); it does not need to be paid for again.' : '';\nconst text = ':warning: *Guide builder run failed* at step *' + (ex.lastNodeExecuted || 'unknown') + '*\\n' + msg + safe + (ex.url ? '\\nOpen the run to see how far it got: ' + ex.url : '');\nreturn [{ json: { slack_webhook_url: url, payload: { text, unfurl_links: false, unfurl_media: false } } }];"
+        "jsCode": "// One Slack alert per failed guide-builder run: the step that failed, the error and a link to the run\nconst e = $('Error Trigger').first().json;\nconst settings = Object.fromEntries($('Get pilot settings').all().filter(r => r.json && r.json.key).map(r => [r.json.key, r.json.value]));\nconst url = settings.slack_webhook_url;\nif (typeof url !== 'string' || !url.startsWith('https://hooks.slack.com/')) throw new Error('Slack address missing from the guide_pilot_settings data table');\nconst ex = e.execution || {};\nconst msg = String(ex.error?.message || 'Unknown error').replace(/\\s*\\[line \\d+\\]\\s*$/, '').replace(/\\s+/g, ' ').slice(0, 400);\n// What is safe: a draft in the editor, or the written text in the guide_runs table\nconst rec = $('Get guide record').all().map(r => r.json || {}).find(r => r.execution_id && String(r.execution_id) === String(ex.id)) || {};\nconst safe = rec.article_id ? '\\n:white_check_mark: The guide is safe in the editor: <https://YOUR_HELP_CENTRE_HOST/editor?workspace=39&id=' + Number(rec.article_id) + '|open the draft>'\n  : rec.guide_text ? '\\n:white_check_mark: The guide was already written and its text is kept (data table guide_runs, run ' + ex.id + '); it does not need to be paid for again.' : '';\n// DeepSeek's credit right now: when it is gone, that is the real reason, whatever the failed step says\nlet noCredit = '';\ntry { const c = $('Check AI credit').first().json, b = c.body ?? c.data;\n  if (c.statusCode === 200 && b && b.is_available === false) noCredit = '\\n:credit_card: *DeepSeek has no credit left.* That is probably the reason. Top up at https://platform.deepseek.com/top_up before trying again.'; } catch (e) { noCredit = ''; }\nconst low = /^LOW CREDIT: /.test(msg);\nconst text = low\n  ? ':credit_card: *Guide not started: too little DeepSeek credit*\\n' + msg.replace(/^LOW CREDIT: /, '') + '\\nNothing was spent. Top up at https://platform.deepseek.com/top_up, then press Create or send the same /createguide again.'\n  : ':warning: *Guide builder run failed* at step *' + (ex.lastNodeExecuted || 'unknown') + '*\\n' + msg + noCredit + safe + (ex.url ? '\\nOpen the run to see how far it got: ' + ex.url : '');\nreturn [{ json: { slack_webhook_url: url, payload: { text, unfurl_links: false, unfurl_media: false } } }];"
       }
     },
     {
@@ -303,6 +303,43 @@
           ]
         }
       }
+    },
+    {
+      "id": "b70fa363-357c-4a6a-b883-01be9a007389",
+      "name": "Check AI credit",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "retryOnFail": false,
+      "onError": "continueRegularOutput",
+      "position": [
+        396,
+        180
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.deepseek.com/user/balance",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          },
+          "timeout": 15000,
+          "sendCredentialsOnCrossOriginRedirect": false
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "YOUR_CREDENTIAL_ID",
+          "name": "Deep Seek Key (Header Auth)"
+        }
+      }
     }
   ],
   "connections": {
@@ -394,6 +431,17 @@
       ]
     },
     "Get guide record": {
+      "main": [
+        [
+          {
+            "node": "Check AI credit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check AI credit": {
       "main": [
         [
           {
